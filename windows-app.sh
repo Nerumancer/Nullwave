@@ -2,7 +2,9 @@
 # Package Nullwave for Windows x86_64 from an MSYS2 UCRT64 shell.
 #
 # Run this in an "MSYS2 UCRT64" shell on Windows after
-# `cargo build --release --locked`, or let .github/workflows/build.yml run it.
+# `cargo build --release --locked --target x86_64-pc-windows-gnu` (or a native
+# `cargo build --release --locked`), or let .github/workflows/build.yml run it.
+# Usage: ./windows-app.sh [path/to/nullwave.exe]
 # It writes dist/nullwave-windows-x86_64/ with:
 #   bin/nullwave.exe   the app, with every DLL it needs next to it
 #   lib/               GdkPixbuf loaders (for PNG and JPEG pictures)
@@ -16,13 +18,24 @@
 set -eu
 
 APP="dist/nullwave-windows-x86_64"
-BIN="target/release/nullwave.exe"
+# The GitHub Actions Windows job builds for the x86_64-pc-windows-gnu target;
+# a native build in an MSYS2 UCRT64 shell writes target/release/nullwave.exe.
+# Call with an explicit path to override: ./windows-app.sh path/to/nullwave.exe
+BIN="${1:-}"
+if [ -z "$BIN" ]; then
+    for candidate in target/x86_64-pc-windows-gnu/release/nullwave.exe target/release/nullwave.exe; do
+        if [ -f "$candidate" ]; then
+            BIN="$candidate"
+            break
+        fi
+    done
+fi
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'windows-app.sh: %s\n' "$*" >&2; exit 1; }
 
 [ -f Cargo.toml ] || die "run this script from a Nullwave source checkout (Cargo.toml not found)"
-[ -f "$BIN" ] || die "$BIN is missing; run: cargo build --release --locked"
+[ -n "$BIN" ] && [ -f "$BIN" ] || die "nullwave.exe is missing; run: cargo build --release --locked (or --target x86_64-pc-windows-gnu)"
 
 PREFIX="${MINGW_PREFIX:-/ucrt64}"
 [ -d "$PREFIX/bin" ] || die "this script must run in an MSYS2 UCRT64 shell (no $PREFIX/bin)"
