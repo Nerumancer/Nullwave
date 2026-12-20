@@ -35,7 +35,9 @@ say() { printf '%s\n' "$*"; }
 die() { printf 'windows-app.sh: %s\n' "$*" >&2; exit 1; }
 
 [ -f Cargo.toml ] || die "run this script from a Nullwave source checkout (Cargo.toml not found)"
-[ -n "$BIN" ] && [ -f "$BIN" ] || die "nullwave.exe is missing; run: cargo build --release --locked (or --target x86_64-pc-windows-gnu)"
+if [ -z "$BIN" ] || [ ! -f "$BIN" ]; then
+    die "nullwave.exe is missing; run: cargo build --release --locked (or --target x86_64-pc-windows-gnu)"
+fi
 
 PREFIX="${MINGW_PREFIX:-/ucrt64}"
 [ -d "$PREFIX/bin" ] || die "this script must run in an MSYS2 UCRT64 shell (no $PREFIX/bin)"
