@@ -1,7 +1,7 @@
 #!/bin/sh
-# Package Nullwave for Windows x86_64 from an MSYS2 MINGW64 shell.
+# Package Nullwave for Windows x86_64 from an MSYS2 UCRT64 shell.
 #
-# Run this in an "MSYS2 MINGW64" shell on Windows after
+# Run this in an "MSYS2 UCRT64" shell on Windows after
 # `cargo build --release --locked`, or let .github/workflows/build.yml run it.
 # It writes dist/nullwave-windows-x86_64/ with:
 #   bin/nullwave.exe   the app, with every DLL it needs next to it
@@ -9,8 +9,9 @@
 #   share/             GLib schemas and icon themes
 #   README.txt         how to start it and what it needs
 #
-# Needs the MSYS2 packages: mingw-w64-x86_64-gtk4 and
-# mingw-w64-x86_64-pkgconf (pkgconf pulls in GTK 4 and its dependencies).
+# Needs the MSYS2 packages: mingw-w64-ucrt-x86_64-gtk4 and
+# mingw-w64-ucrt-x86_64-pkgconf (pkgconf pulls in GTK 4 and its dependencies).
+# MSYS2 no longer ships GTK 4 for the older MINGW64 (msvcrt) environment.
 
 set -eu
 
@@ -23,9 +24,9 @@ die() { printf 'windows-app.sh: %s\n' "$*" >&2; exit 1; }
 [ -f Cargo.toml ] || die "run this script from a Nullwave source checkout (Cargo.toml not found)"
 [ -f "$BIN" ] || die "$BIN is missing; run: cargo build --release --locked"
 
-PREFIX="${MINGW_PREFIX:-/mingw64}"
-[ -d "$PREFIX/bin" ] || die "this script must run in an MSYS2 MINGW64 shell (no $PREFIX/bin)"
-command -v ldd >/dev/null 2>&1 || die "ldd is missing; run this script in an MSYS2 MINGW64 shell"
+PREFIX="${MINGW_PREFIX:-/ucrt64}"
+[ -d "$PREFIX/bin" ] || die "this script must run in an MSYS2 UCRT64 shell (no $PREFIX/bin)"
+command -v ldd >/dev/null 2>&1 || die "ldd is missing; run this script in an MSYS2 UCRT64 shell"
 
 say "Collecting the DLLs $BIN needs..."
 rm -rf "$APP"

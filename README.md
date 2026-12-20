@@ -564,7 +564,7 @@ the sending device.
   `NSBluetoothAlwaysUsageDescription`. See
   [macOS port (in progress)](#macos-port-in-progress).
 - **Windows**: built by GitHub Actions (`x86_64-pc-windows-gnu` with MSYS2
-  GTK 4); not run on a Windows machine yet. It uses the Windows Bluetooth LE
+  UCRT64 GTK 4); not run on a Windows machine yet. It uses the Windows Bluetooth LE
   API (WinRT) and ships its GTK 4 runtime in the zip. The in-app update is
   Linux-only.
 
@@ -608,7 +608,7 @@ the sending device.
 LICENSE                           full GPL-3.0 license text
 install.sh                        installer: prebuilt binary (1.4 MB) or --from-source; desktop entry; PATH; check; --uninstall
 macos-app.sh                      macOS build script: builds dist/Nullwave.app (binary, Info.plist, wave icon)
-windows-app.sh                    Windows packaging script (MSYS2 MINGW64): makes dist/nullwave-windows-x86_64 with the exe and GTK 4 runtime
+windows-app.sh                    Windows packaging script (MSYS2 UCRT64): makes dist/nullwave-windows-x86_64 with the exe and GTK 4 runtime
 .github/workflows/build.yml       GitHub Actions: builds Linux, macOS and Windows files; makes a Release on v* tags
 macos/Info.plist.in               macOS bundle Info.plist template: bundle id, version, Bluetooth usage text
 dist/nullwave-0.1.0-linux-x86_64  prebuilt x86_64 Linux binary (about 1.4 MB)
