@@ -12,9 +12,10 @@ time.
 
 **Primary target: Fedora Linux** (latest release; GNOME or Niri with DMS). It
 needs the GTK 4.12 or newer runtime, which Fedora Workstation already has.
-Wayland and X11 both work. A macOS port has started: on a Mac,
-`./macos-app.sh` builds `dist/Nullwave.app` from source (not tested on a Mac
-yet). See [macOS port (in progress)](#macos-port-in-progress).
+Wayland and X11 both work. macOS and Windows builds are made by GitHub Actions:
+each push builds `Nullwave.app` for Apple Silicon and a `nullwave.exe` zip for
+Windows x86_64. See [macOS and Windows builds](#macos-and-windows-builds).
+Neither has been run on a real Mac or Windows machine yet.
 
 ## What it is
 - **One small standalone Rust binary** (about 1.4 MB) with a native GTK 4
@@ -158,20 +159,56 @@ one-command installer works as-is because it only writes to your home folder.
 For a source build, use a Toolbox or Distrobox container with the packages
 above instead of layering packages on the host.
 
-**Windows:** not supported or tested. Nullwave uses GTK 4 and BlueZ directly.
+**macOS and Windows:** built by GitHub Actions, not by `install.sh`.
+`install.sh` stops on macOS and Windows. See
+[macOS and Windows builds](#macos-and-windows-builds).
 
-**macOS (port in progress):** there is no prebuilt macOS app or installer yet,
-and nothing in this repository has been built or tested on a Mac. The source
-keeps BlueZ, `/proc` and desktop-entry code behind Linux-only checks, and
-`./macos-app.sh` builds `dist/Nullwave.app` on a Mac. See
-[macOS port (in progress)](#macos-port-in-progress) for the notes and the open
-Mac tasks.
+## macOS and Windows builds
+The workflow in `.github/workflows/build.yml` runs on GitHub for every push and
+pull request. It makes three download files ("artifacts" on the run page in
+the Actions tab):
+
+| Build | File | Contents |
+| --- | --- | --- |
+| Linux x86_64 | `nullwave-linux-x86_64.tar.gz` | `nullwave` release binary (same code as `dist/`) |
+| macOS (Apple Silicon) | `nullwave-macos-arm64.zip` | `Nullwave.app`, built by `./macos-app.sh` |
+| Windows x86_64 | `nullwave-windows-x86_64.zip` | `bin/nullwave.exe`, the GTK 4 runtime DLLs, GdkPixbuf loaders, GLib schemas, icon themes, `README.txt` |
+
+To download a build: open the repository on GitHub, click **Actions**, pick the
+**Build** run you want (the newest one on `main` for the current code), then
+download the file under **Artifacts**.
+
+To make a GitHub Release with all three files: push a tag that starts with `v`,
+for example `git tag v0.1.0 && git push origin v0.1.0`. The release job attaches
+the three files to the release page under **Releases**.
+
+**Windows (GitHub Actions build, not yet run on Windows)**
+1. Unzip `nullwave-windows-x86_64.zip` and keep `bin`, `lib` and `share`
+   together in one folder.
+2. Turn Bluetooth on in **Settings → Bluetooth & devices**.
+3. Start `bin\nullwave.exe` (or make a shortcut to it).
+
+The Windows zip carries its own GTK 4 runtime; nothing is installed. Nullwave
+uses the Windows Bluetooth LE API (WinRT) through the `webbluetooth` crate,
+the same link code as Linux and macOS. It needs Windows 10 (1809 or newer) or
+Windows 11 and a Bluetooth LE adapter. The in-app `[ SETTINGS ]` → `[ UPDATE ]`
+works on Linux x86_64 only; on Windows, download the newest zip from Releases
+and replace the folder. On Windows, `--check` prints basic facts only, and
+`--install-desktop` is not used.
+
+**macOS (port in progress)**
+The macOS build needs GTK 4 from Homebrew at run time (it is not bundled in
+the `.app`), runs on Apple Silicon, and is signed ad hoc (for the machine that
+made it, not for distribution). It has not been run on a real Mac yet.
+See [macOS port (in progress)](#macos-port-in-progress).
 
 ### macOS port (in progress)
-There is **no prebuilt macOS app yet**: no download for Apple Silicon
-(`aarch64-apple-darwin`) or Intel (`x86_64-apple-darwin`), and no installer.
-On a Mac, `./macos-app.sh` builds `dist/Nullwave.app` from source in one
-command. It has not been run on a Mac yet. `install.sh` stops on macOS.
+GitHub Actions builds `dist/Nullwave.app` for Apple Silicon
+(`aarch64-apple-darwin`) on every push and uploads it as a zip (see
+[macOS and Windows builds](#macos-and-windows-builds)). Intel Macs can build
+with `./macos-app.sh --target x86_64-apple-darwin` on the Mac. There is no
+macOS installer. Neither the script nor the build has been run on a Mac yet.
+`install.sh` stops on macOS.
 
 **What is prepared**
 - The BlueZ, `/proc` and `/sys` code in `--check`, the BlueZ error hints in
@@ -521,11 +558,15 @@ the sending device.
   `--from-source` install command above or build by hand (see
   [Development](#development)). It uses the standard GTK 4 libraries from
   your distribution (`gtk4` on Fedora); the radio code is Rust only.
-- **macOS (port in progress)**: no prebuilt app and not built or tested on a
-  Mac yet. It needs GTK 4 from Homebrew, Apple CoreBluetooth instead of BlueZ,
-  and an `.app` bundle with `NSBluetoothAlwaysUsageDescription`. See
+- **macOS (port in progress)**: built by GitHub Actions (Apple Silicon) or by
+  `./macos-app.sh` on a Mac; not run on a Mac yet. It needs GTK 4 from
+  Homebrew, Apple CoreBluetooth instead of BlueZ, and an `.app` bundle with
+  `NSBluetoothAlwaysUsageDescription`. See
   [macOS port (in progress)](#macos-port-in-progress).
-- **Windows**: not supported or tested.
+- **Windows**: built by GitHub Actions (`x86_64-pc-windows-gnu` with MSYS2
+  GTK 4); not run on a Windows machine yet. It uses the Windows Bluetooth LE
+  API (WinRT) and ships its GTK 4 runtime in the zip. The in-app update is
+  Linux-only.
 
 ## Limits
 - **Not yet tested on real Bluetooth radios.** The cloud machine used for this
@@ -537,8 +578,13 @@ the sending device.
   (GTK 4.14) with scripted mouse and keyboard input. It has not been tried by
   hand on a physical GNOME desktop or on Niri + DMS yet. The prebuilt binary
   needs GTK 4.12 or newer at runtime.
-- **macOS is untested.** There is no prebuilt macOS app or installer yet, and
-  the `.app` build script has not been run on a Mac. See
+- **macOS and Windows builds are new and untested.** The workflow in
+  `.github/workflows/build.yml` builds `Nullwave.app` on a Mac runner and
+  `nullwave.exe` on a Windows runner, but neither build has been started on a
+  real Mac or Windows machine yet. The macOS app needs Homebrew GTK 4. On
+  Windows, check the zip layout (DLLs, loaders, schemas) and the Bluetooth
+  flow first. The in-app update works on Linux x86_64 only. See
+  [macOS and Windows builds](#macos-and-windows-builds) and
   [macOS port (in progress)](#macos-port-in-progress).
 - **In-app update is Linux x86_64 only and needs GitHub.** `[ UPDATE ]` checks
   the hash from `install.sh`, so the download must match the file the
@@ -562,6 +608,8 @@ the sending device.
 LICENSE                           full GPL-3.0 license text
 install.sh                        installer: prebuilt binary (1.4 MB) or --from-source; desktop entry; PATH; check; --uninstall
 macos-app.sh                      macOS build script: builds dist/Nullwave.app (binary, Info.plist, wave icon)
+windows-app.sh                    Windows packaging script (MSYS2 MINGW64): makes dist/nullwave-windows-x86_64 with the exe and GTK 4 runtime
+.github/workflows/build.yml       GitHub Actions: builds Linux, macOS and Windows files; makes a Release on v* tags
 macos/Info.plist.in               macOS bundle Info.plist template: bundle id, version, Bluetooth usage text
 dist/nullwave-0.1.0-linux-x86_64  prebuilt x86_64 Linux binary (about 1.4 MB)
 assets/logo.svg                   wave logo mark (source)
@@ -573,14 +621,14 @@ src/main.rs                       entry point and command-line flags
 src/gui.rs                        GTK 4 window: top bar, chat log, message box, device, settings and request panels, file picker, drag and drop
 src/app.rs                        chat state, device list, request state and formatting (no widgets; unit tested)
 src/desktop.rs                    Linux app-menu entry and icon install/uninstall; a Linux-only note on other systems
-src/ble.rs                        Bluetooth LE: slow advertising, on-demand scan, request/accept, encrypted chat, GATT server/client (BlueZ on Linux, CoreBluetooth on macOS)
+src/ble.rs                        Bluetooth LE: slow advertising, on-demand scan, request/accept, encrypted chat, GATT server/client (BlueZ on Linux, CoreBluetooth on macOS, WinRT on Windows)
 src/crypto.rs                     X25519 key exchange, HKDF keys, ChaCha20-Poly1305 sealing, 6-digit check code
 src/proto.rs                      packet format, request/accept/decline, fragmentation, reassembly, UUIDs
 src/image.rs                      shrink + JPEG encode, decode to pixels for the window
 src/identity.rs                   device user name, node id, short advertisement name
 src/link.rs                       events and commands between the window and the radio worker
 src/update.rs                     in-app update: read install.sh from GitHub, download, check SHA-256, replace the binary
-src/doctor.rs                     read-only `--check`: full Linux/BlueZ check; basic platform check on macOS
+src/doctor.rs                     read-only `--check`: full Linux/BlueZ check; basic platform check on macOS and Windows
 ```
 
 ## Development

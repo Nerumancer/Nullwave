@@ -177,10 +177,18 @@ where
 {
     if !cfg!(target_os = "linux") || std::env::consts::ARCH != "x86_64" {
         return Outcome::Failed(
-            "updating inside the app works on Linux x86_64 only. on macOS, run ./macos-app.sh in the source folder."
+            "updating inside the app works on Linux x86_64 only. on Windows, get the newest zip from the Releases page; on macOS, run ./macos-app.sh in the source folder."
                 .into(),
         );
     }
+    update_core(fetch, exe)
+}
+
+/// The platform-independent part of an update. `fetch` downloads one URL.
+pub fn update_core<F>(fetch: &F, exe: &Path) -> Outcome
+where
+    F: Fn(&str) -> Result<Vec<u8>, String>,
+{
     let script = match fetch(INSTALL_URL) {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
         Err(e) => return Outcome::Failed(e),
@@ -347,7 +355,7 @@ mod tests {
             fetched.borrow_mut().push(url.to_string());
             Ok(install_text(&name, GOOD_SHA).into_bytes())
         };
-        let outcome = update_from(&fetch, &exe);
+        let outcome = update_core(&fetch, &exe);
         assert_eq!(
             outcome,
             Outcome::UpToDate {
@@ -374,7 +382,7 @@ mod tests {
                 Err(format!("unexpected url {url}"))
             }
         };
-        let outcome = update_from(&fetch, &exe);
+        let outcome = update_core(&fetch, &exe);
         assert_eq!(
             outcome,
             Outcome::Updated {
@@ -397,7 +405,7 @@ mod tests {
                 Ok(b"tampered".to_vec())
             }
         };
-        let outcome = update_from(&fetch, &exe);
+        let outcome = update_core(&fetch, &exe);
         match outcome {
             Outcome::Failed(reason) => {
                 assert!(
@@ -418,7 +426,7 @@ mod tests {
         let fetch = |_url: &str| -> Result<Vec<u8>, String> {
             Err("download failed: could not connect to GitHub".into())
         };
-        let outcome = update_from(&fetch, &exe);
+        let outcome = update_core(&fetch, &exe);
         match outcome {
             Outcome::Failed(reason) => assert!(reason.contains("could not connect to GitHub")),
             other => panic!("expected failure, got {other:?}"),

@@ -228,17 +228,53 @@ pub fn uninstall_cli() -> i32 {
     }
 }
 
-/// Entry point for `nullwave --install-desktop` on non-Linux systems.
-#[cfg(not(target_os = "linux"))]
+/// Entry point for `nullwave --install-desktop` on macOS.
+#[cfg(target_os = "macos")]
 pub fn install_cli() -> i32 {
     eprintln!(
-        "nullwave: --install-desktop adds a Linux desktop entry and icons. This system is not Linux; on macOS, run ./macos-app.sh in the source folder to build Nullwave.app (see README)."
+        "nullwave: --install-desktop adds a Linux desktop entry and icons. This system is macOS; run ./macos-app.sh in the source folder to build Nullwave.app (see README)."
     );
     1
 }
 
-/// Entry point for `nullwave --uninstall-desktop` on non-Linux systems.
-#[cfg(not(target_os = "linux"))]
+/// Entry point for `nullwave --install-desktop` on Windows.
+#[cfg(target_os = "windows")]
+pub fn install_cli() -> i32 {
+    eprintln!(
+        "nullwave: --install-desktop adds a Linux desktop entry and icons. This system is Windows; start nullwave.exe from the Nullwave folder (make a shortcut to it if you like)."
+    );
+    1
+}
+
+/// Entry point for `nullwave --install-desktop` on other systems.
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+pub fn install_cli() -> i32 {
+    eprintln!(
+        "nullwave: --install-desktop adds a Linux desktop entry and icons. This system is not Linux; there is nothing to install."
+    );
+    1
+}
+
+/// Entry point for `nullwave --uninstall-desktop` on macOS.
+#[cfg(target_os = "macos")]
+pub fn uninstall_cli() -> i32 {
+    eprintln!(
+        "nullwave: --uninstall-desktop removes a Linux desktop entry and icons. This system is macOS; there is nothing to remove."
+    );
+    1
+}
+
+/// Entry point for `nullwave --uninstall-desktop` on Windows.
+#[cfg(target_os = "windows")]
+pub fn uninstall_cli() -> i32 {
+    eprintln!(
+        "nullwave: --uninstall-desktop removes a Linux desktop entry and icons. This system is Windows; delete the Nullwave folder and any shortcut you made."
+    );
+    1
+}
+
+/// Entry point for `nullwave --uninstall-desktop` on other systems.
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 pub fn uninstall_cli() -> i32 {
     eprintln!(
         "nullwave: --uninstall-desktop removes a Linux desktop entry and icons. This system is not Linux; there is nothing to remove."

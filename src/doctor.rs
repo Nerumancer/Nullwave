@@ -1,10 +1,10 @@
 //! Read-only environment check: `nullwave --check`.
 //!
 //! On Linux it reads a few files under /proc and /sys and asks BlueZ over the
-//! system D-Bus whether a radio is usable. On other systems (macOS) it prints
-//! basic platform, display and GTK facts only; there is no BlueZ or /proc
-//! check there. It never writes files, loads kernel modules, changes drivers,
-//! or edits system settings.
+//! system D-Bus whether a radio is usable. On other systems (macOS, Windows) it
+//! prints basic platform, display and GTK facts only; there is no BlueZ or
+//! /proc check there. It never writes files, loads kernel modules, changes
+//! drivers, or edits system settings.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -274,11 +274,33 @@ fn other_platform_report(out: &mut String, has_display: bool) -> i32 {
             out,
             "  Status:       the macOS build path is started, but it has not been built or tested on a Mac yet"
         );
+    } else if cfg!(target_os = "windows") {
+        say!(out, "Bluetooth (Windows / WinRT)");
+        say!(
+            out,
+            "  Checked:      no — this command reads Linux BlueZ state only"
+        );
+        say!(
+            out,
+            "  At run time:  Nullwave uses the Windows Bluetooth Low Energy API (WinRT)"
+        );
+        say!(
+            out,
+            "  Bluetooth:    turn Bluetooth on in Settings → Bluetooth & devices; a Bluetooth LE adapter is needed"
+        );
+        say!(
+            out,
+            "  GTK:          comes in the Nullwave Windows zip from GitHub Actions"
+        );
+        say!(
+            out,
+            "  Status:       the Windows build is made by GitHub Actions; it has not been tested on a Windows machine yet"
+        );
     } else {
         say!(out, "Platform check");
         say!(
             out,
-            "  Not checked:  Bluetooth checks exist for Linux (BlueZ) and macOS (CoreBluetooth) only"
+            "  Not checked:  Bluetooth checks exist for Linux (BlueZ), macOS (CoreBluetooth) and Windows (WinRT) only"
         );
     }
     say!(out);
@@ -314,7 +336,7 @@ fn kernel_version() -> Option<String> {
 }
 
 /// Kernel release from `uname -r` (Darwin kernel on macOS).
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn kernel_version() -> Option<String> {
     let output = std::process::Command::new("uname")
         .arg("-r")
@@ -435,8 +457,41 @@ fn read_os_name() -> Option<String> {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+/// Windows product version from `cmd /C ver` (for example 10.0.22631.3447).
+#[cfg(target_os = "windows")]
 fn read_os_name() -> Option<String> {
+    let output = std::process::Command::new("cmd")
+        .args(["/C", "ver"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let version = text
+        .split("Version")
+        .nth(1)
+        .map(|rest| rest.trim().trim_end_matches(']').trim())
+        .filter(|value| !value.is_empty());
+    match version {
+        Some(version) => Some(format!("Windows {version}")),
+        None => Some("Windows".into()),
+    }
+}
+
+/// No kernel release is read on Windows.
+#[cfg(target_os = "windows")]
+fn kernel_version() -> Option<String> {
+    None
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+fn read_os_name() -> Option<String> {
+    None
+}
+
+#[cfg(not(any(unix, target_os = "windows")))]
+fn kernel_version() -> Option<String> {
     None
 }
 
@@ -507,6 +562,8 @@ fn describe_session() -> String {
 fn describe_session() -> String {
     if cfg!(target_os = "macos") {
         "Aqua (macOS)".into()
+    } else if cfg!(target_os = "windows") {
+        "Windows desktop".into()
     } else {
         "unknown (not checked on this system)".into()
     }
@@ -530,6 +587,11 @@ fn describe_display() -> (String, bool) {
     if cfg!(target_os = "macos") {
         (
             "Quartz window server (macOS; WAYLAND_DISPLAY and DISPLAY are not used)".into(),
+            true,
+        )
+    } else if cfg!(target_os = "windows") {
+        (
+            "Windows desktop session (WAYLAND_DISPLAY and DISPLAY are not used)".into(),
             true,
         )
     } else {

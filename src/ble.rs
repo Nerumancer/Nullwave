@@ -15,8 +15,9 @@
 //!   goes out every 10 seconds. When the chat ends, the scan and advertising
 //!   state goes back to idle.
 //!
-//! The link logic is the same on Linux and macOS. The `webbluetooth` crate
-//! uses BlueZ on Linux and Apple's CoreBluetooth on macOS (both scanning and
+//! The link logic is the same on Linux, macOS and Windows. The `webbluetooth`
+//! crate uses BlueZ on Linux, Apple's CoreBluetooth on macOS and WinRT on
+//! Windows (both scanning and
 //! the advertising/GATT server side). Only the error hints differ.
 
 use std::time::{Duration, Instant};
@@ -67,7 +68,9 @@ const RADIO_NO_ANSWER: &str =
 #[cfg(target_os = "macos")]
 const RADIO_NO_ANSWER: &str =
     "Bluetooth is not answering (is Bluetooth turned on and allowed for Nullwave?)";
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(target_os = "windows")]
+const RADIO_NO_ANSWER: &str = "Bluetooth is not answering (is Bluetooth turned on in Settings, and is a Bluetooth LE adapter present?)";
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 const RADIO_NO_ANSWER: &str =
     "Bluetooth is not answering (is a Bluetooth Low Energy adapter present?)";
 
@@ -1330,8 +1333,29 @@ fn radio_hint(message: &str) -> String {
     message.to_string()
 }
 
+/// Windows: point at the Bluetooth switch and the WinRT error wording.
+/// Windows has no BlueZ or `nullwave --check` radio test.
+#[cfg(target_os = "windows")]
+fn radio_hint(message: &str) -> String {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("access is denied")
+        || lower.contains("access denied")
+        || lower.contains("not authorized")
+        || lower.contains("disabled")
+        || lower.contains("consent")
+    {
+        return format!(
+            "{message} (turn Bluetooth on in Settings → Bluetooth & devices, then try again)"
+        );
+    }
+    if lower.contains("not supported") || lower.contains("unsupported") {
+        return format!("{message} (this Bluetooth adapter does not support Bluetooth Low Energy)");
+    }
+    message.to_string()
+}
+
 /// Other systems have no platform-specific radio hints.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 fn radio_hint(message: &str) -> String {
     message.to_string()
 }
