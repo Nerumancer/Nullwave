@@ -186,7 +186,8 @@ the three files to the release page under **Releases**.
 1. Unzip `nullwave-windows-x86_64.zip` and keep `bin`, `lib` and `share`
    together in one folder.
 2. Turn Bluetooth on in **Settings → Bluetooth & devices**.
-3. Start `bin\nullwave.exe` (or make a shortcut to it).
+3. Start `bin\nullwave.exe` (or make a shortcut to it). A console window
+   opens with it; leave that window open while Nullwave runs.
 
 The Windows zip carries its own GTK 4 runtime; nothing is installed. Nullwave
 uses the Windows Bluetooth LE API (WinRT) through the `webbluetooth` crate,
@@ -564,9 +565,9 @@ the sending device.
   `NSBluetoothAlwaysUsageDescription`. See
   [macOS port (in progress)](#macos-port-in-progress).
 - **Windows**: built by GitHub Actions (`x86_64-pc-windows-gnu` with MSYS2
-  UCRT64 GTK 4); not run on a Windows machine yet. It uses the Windows Bluetooth LE
-  API (WinRT) and ships its GTK 4 runtime in the zip. The in-app update is
-  Linux-only.
+  UCRT64 GTK 4); not run on a Windows machine yet. It uses the Windows
+  Bluetooth LE API (WinRT) and ships its GTK 4 runtime in the zip. It opens
+  with a console window. The in-app update is Linux-only.
 
 ## Limits
 - **Not yet tested on real Bluetooth radios.** The cloud machine used for this

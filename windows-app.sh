@@ -104,7 +104,8 @@ done
 cat > "$APP/README.txt" <<'EOF'
 Nullwave for Windows (x86_64)
 
-Start: double-click bin\nullwave.exe (or make a shortcut to it).
+Start: double-click bin\nullwave.exe (or make a shortcut to it). A console
+window opens with it; leave that window open while Nullwave runs.
 
 Keep bin, lib and share together in this folder. Nullwave loads the GTK 4
 runtime from them; nothing is installed on the system.
