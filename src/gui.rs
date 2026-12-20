@@ -2,8 +2,8 @@
 //!
 //! The window looks like a small chat app in a dark terminal style: a top
 //! bar with the device picker, a status line, the chat log, a message box with
-//! a SEND button, action chips, and overlay panels for DEVICES, a chat
-//! request, INFO, HELP and CLEAR.
+//! a SEND button, action chips, and overlay panels for DEVICES, SETTINGS, a
+//! chat request, INFO, HELP and CLEAR.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -23,6 +23,7 @@ use crate::desktop::APP_ID;
 use crate::identity::Identity;
 use crate::image;
 use crate::link::{LinkEvent, Outgoing};
+use crate::update::{self, Outcome as UpdateOutcome};
 
 const STYLE: &str = include_str!("../assets/style.css");
 const LOGO_PNG: &[u8] = include_bytes!("../assets/logo-mark.png");
@@ -33,7 +34,16 @@ enum PanelKind {
     Help,
     Clear,
     Devices,
+    Settings,
     Request,
+}
+
+/// State of the in-app update shown in the SETTINGS panel.
+#[derive(Clone)]
+enum UpdateStatus {
+    Idle,
+    Busy,
+    Message { text: String, tone: Tone },
 }
 
 struct ViewState {
@@ -45,6 +55,14 @@ struct ViewState {
     panel_kind: Option<PanelKind>,
     /// Device list state the open DEVICES panel was built from.
     devices_epoch: u64,
+    /// Update status shown in the SETTINGS panel.
+    update: UpdateStatus,
+    /// Receiver for the outcome of a running update try.
+    update_rx: Option<mpsc::UnboundedReceiver<UpdateOutcome>>,
+    /// Bumped whenever the update status changes.
+    update_epoch: u64,
+    /// Update status the open SETTINGS panel was built from.
+    settings_epoch: u64,
 }
 
 #[derive(Clone)]
@@ -132,6 +150,10 @@ fn build_window(application: &gtk::Application) -> gtk::ApplicationWindow {
         panel_root: None,
         panel_kind: None,
         devices_epoch: 0,
+        update: UpdateStatus::Idle,
+        update_rx: None,
+        update_epoch: 0,
+        settings_epoch: 0,
     }));
 
     let window = gtk::ApplicationWindow::new(application);
@@ -173,6 +195,9 @@ fn build_window(application: &gtk::Application) -> gtk::ApplicationWindow {
     let devices_button = chip_button("[ DEVICES ]");
     devices_button.set_tooltip_text(Some("Find a nearby device and pick one to chat with"));
     topbar.append(&devices_button);
+    let settings_button = chip_button("[ SETTINGS ]");
+    settings_button.set_tooltip_text(Some("App version and update from GitHub"));
+    topbar.append(&settings_button);
     let info_button = chip_button("[ INFO ]");
     info_button.set_tooltip_text(Some("Device, link and security details"));
     topbar.append(&info_button);
@@ -347,6 +372,10 @@ fn build_window(application: &gtk::Application) -> gtk::ApplicationWindow {
     }
     {
         let (m, w, v) = (model.clone(), widgets.clone(), view.clone());
+        settings_button.connect_clicked(move |_| open_panel(PanelKind::Settings, &m, &w, &v));
+    }
+    {
+        let (m, w, v) = (model.clone(), widgets.clone(), view.clone());
         info_button.connect_clicked(move |_| open_panel(PanelKind::Info, &m, &w, &v));
     }
     {
@@ -419,11 +448,31 @@ fn build_window(application: &gtk::Application) -> gtk::ApplicationWindow {
         widgets.window.add_controller(drop);
     }
 
-    // Radio events arrive on a tokio channel; poll it from the GTK main loop.
+    // Radio events and update results arrive on tokio channels; poll them
+    // from the GTK main loop.
     {
         let (m, w, v) = (model.clone(), widgets.clone(), view.clone());
         glib::timeout_add_local(Duration::from_millis(50), move || {
-            if m.borrow_mut().handle_events() {
+            let mut changed = m.borrow_mut().handle_events();
+            {
+                let mut state = v.borrow_mut();
+                let outcome = match state.update_rx.as_mut().map(|rx| rx.try_recv()) {
+                    Some(Ok(outcome)) => Some(outcome),
+                    Some(Err(mpsc::error::TryRecvError::Disconnected)) => {
+                        Some(UpdateOutcome::Failed(
+                            "the update stopped before it finished. nothing was changed.".into(),
+                        ))
+                    }
+                    _ => None,
+                };
+                if let Some(outcome) = outcome {
+                    state.update_rx = None;
+                    state.update = update_status(&outcome);
+                    state.update_epoch = state.update_epoch.wrapping_add(1);
+                    changed = true;
+                }
+            }
+            if changed {
                 sync(&m, &w, &v);
             }
             glib::ControlFlow::Continue
@@ -524,7 +573,7 @@ fn sync(model: &Rc<RefCell<App>>, w: &Widgets, view: &Rc<RefCell<ViewState>>) {
     w.chat_name.set_label(&chat_name);
     w.hint.set_label(&hint_text);
 
-    let (follow, added, open_kind, view_epoch) = {
+    let (follow, added, open_kind, view_epoch, settings_epoch, update_epoch) = {
         let mut view = view.borrow_mut();
         let cleared = view.chat_epoch != epoch;
         if cleared {
@@ -548,7 +597,14 @@ fn sync(model: &Rc<RefCell<App>>, w: &Widgets, view: &Rc<RefCell<ViewState>>) {
                 added = true;
             }
         }
-        (follow, added, view.panel_kind, view.devices_epoch)
+        (
+            follow,
+            added,
+            view.panel_kind,
+            view.devices_epoch,
+            view.settings_epoch,
+            view.update_epoch,
+        )
     };
     w.hint.set_visible(total == 0);
     if added && follow {
@@ -562,6 +618,28 @@ fn sync(model: &Rc<RefCell<App>>, w: &Widgets, view: &Rc<RefCell<ViewState>>) {
         close_panel(model, w, view);
     } else if open_kind == Some(PanelKind::Devices) && view_epoch != devices_epoch {
         replace_panel(PanelKind::Devices, model, w, view);
+    } else if open_kind == Some(PanelKind::Settings) && settings_epoch != update_epoch {
+        replace_panel(PanelKind::Settings, model, w, view);
+    }
+}
+
+/// Text and color for an update result in the SETTINGS panel.
+fn update_status(outcome: &UpdateOutcome) -> UpdateStatus {
+    match outcome {
+        UpdateOutcome::UpToDate { version } => UpdateStatus::Message {
+            text: format!("you already have the newest version ({version})."),
+            tone: Tone::Ok,
+        },
+        UpdateOutcome::Updated { from, to } => UpdateStatus::Message {
+            text: format!(
+                "updated from {from} to {to}. close Nullwave and open it again to use the new version."
+            ),
+            tone: Tone::Ok,
+        },
+        UpdateOutcome::Failed(reason) => UpdateStatus::Message {
+            text: reason.clone(),
+            tone: Tone::Bad,
+        },
     }
 }
 
@@ -708,11 +786,13 @@ fn show_panel(
 ) {
     let (panel, focus_target) = build_panel(kind, model, w, view);
     w.overlay.add_overlay(&panel);
+    let update_epoch = view.borrow().update_epoch;
     {
         let mut v = view.borrow_mut();
         v.panel_root = Some(panel);
         v.panel_kind = Some(kind);
         v.devices_epoch = model.borrow().devices_epoch();
+        v.settings_epoch = update_epoch;
     }
     if let Some(target) = focus_target {
         target.grab_focus();
@@ -730,6 +810,7 @@ fn build_panel(
         PanelKind::Help => "HELP",
         PanelKind::Clear => "CLEAR CHAT",
         PanelKind::Devices => "DEVICES",
+        PanelKind::Settings => "SETTINGS",
         PanelKind::Request => "CHAT REQUEST",
     };
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -987,6 +1068,109 @@ fn build_panel(
                         .map(|button| button.upcast())
                         .unwrap_or_else(|| scan.clone().upcast()),
                 );
+            }
+        }
+        PanelKind::Settings => {
+            let (status_text, status_tone, busy) = {
+                let v = view.borrow();
+                let (text, tone) = match &v.update {
+                    UpdateStatus::Idle => (
+                        format!(
+                            "Nullwave {}. press UPDATE to check GitHub for a newer build.",
+                            update::CURRENT_VERSION
+                        ),
+                        Tone::Ok,
+                    ),
+                    UpdateStatus::Busy => (
+                        "checking GitHub and downloading the update...".to_string(),
+                        Tone::Warn,
+                    ),
+                    UpdateStatus::Message { text, tone } => (text.clone(), *tone),
+                };
+                (text, tone, matches!(v.update, UpdateStatus::Busy))
+            };
+            let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
+            body.add_css_class("panel-body");
+            for (label_text, value) in [
+                ("VERSION", format!("v{}", update::CURRENT_VERSION)),
+                ("SOURCE", "github.com/Nerumancer/Nullwave".to_string()),
+            ] {
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+                let label = gtk::Label::new(Some(label_text));
+                label.add_css_class("field-label");
+                label.set_xalign(0.0);
+                label.set_valign(gtk::Align::Start);
+                label.set_width_chars(14);
+                label.set_size_request(122, -1);
+                let val = gtk::Label::new(Some(&value));
+                val.add_css_class("field-value");
+                val.set_xalign(0.0);
+                val.set_hexpand(true);
+                val.set_selectable(true);
+                row.append(&label);
+                row.append(&val);
+                body.append(&row);
+            }
+            let note = gtk::Label::new(Some(
+                "UPDATE reads install.sh and the newest Linux x86_64 build from GitHub (main branch), checks the download against the SHA-256 in install.sh, and replaces this program. Nothing is installed when the check fails. Close and reopen Nullwave to use the new build.",
+            ));
+            note.add_css_class("panel-note");
+            note.set_xalign(0.0);
+            note.set_wrap(true);
+            note.set_wrap_mode(pango::WrapMode::WordChar);
+            note.set_max_width_chars(60);
+            note.set_margin_top(6);
+            body.append(&note);
+            let status = gtk::Label::new(Some(&status_text));
+            status.add_css_class("update-status");
+            set_tone(&status, status_tone);
+            status.set_xalign(0.0);
+            status.set_wrap(true);
+            status.set_wrap_mode(pango::WrapMode::WordChar);
+            status.set_max_width_chars(60);
+            status.set_margin_top(4);
+            status.set_selectable(true);
+            body.append(&status);
+            panel.append(&panel_scroll(&body));
+
+            let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            buttons.add_css_class("panel-buttons");
+            buttons.set_halign(gtk::Align::End);
+            let update_button = chip_button(if busy {
+                "[ UPDATING... ]"
+            } else {
+                "[ UPDATE ]"
+            });
+            update_button.add_css_class("accept");
+            update_button.set_sensitive(!busy);
+            {
+                let (m, ww, vv) = (model.clone(), w.clone(), view.clone());
+                update_button.connect_clicked(move |_| {
+                    let (tx, rx) = mpsc::unbounded_channel::<UpdateOutcome>();
+                    {
+                        let mut state = vv.borrow_mut();
+                        if matches!(state.update, UpdateStatus::Busy) {
+                            return;
+                        }
+                        state.update = UpdateStatus::Busy;
+                        state.update_rx = Some(rx);
+                        state.update_epoch = state.update_epoch.wrapping_add(1);
+                    }
+                    // The network work runs off the GTK thread; the timer in
+                    // build_window picks up the result.
+                    std::thread::spawn(move || {
+                        let outcome = update::run();
+                        let _ = tx.send(outcome);
+                    });
+                    // sync() sees the new update epoch and redraws this panel.
+                    let (m, ww, vv) = (m.clone(), ww.clone(), vv.clone());
+                    glib::idle_add_local_once(move || sync(&m, &ww, &vv));
+                });
+            }
+            buttons.append(&update_button);
+            panel.append(&buttons);
+            if !busy {
+                default_focus = Some(update_button.upcast());
             }
         }
         PanelKind::Request => {

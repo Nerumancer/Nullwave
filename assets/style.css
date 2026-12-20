@@ -358,3 +358,20 @@ button.danger:hover {
   border-color: #ff9a9a;
   color: #ffd0d0;
 }
+
+.update-status {
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.update-status.ok {
+    color: #5ff087;
+}
+
+.update-status.warn {
+    color: #ffc45f;
+}
+
+.update-status.bad {
+    color: #ff7373;
+}

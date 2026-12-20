@@ -217,6 +217,10 @@ pub fn help_content() -> HelpContent {
                 "[ DEVICES ]",
                 "scan for nearby devices and pick one to chat with",
             ),
+            (
+                "[ SETTINGS ]",
+                "app version and the [ UPDATE ] button from GitHub",
+            ),
             ("[ IMG ]", "send a PNG or JPEG picture"),
             ("[ CLEAR ]", "clear this chat on this device"),
             ("[ INFO ]", "device and link details"),
@@ -1349,6 +1353,7 @@ mod tests {
         let buttons: Vec<&str> = help.buttons.iter().map(|(key, _)| *key).collect();
         for wanted in [
             "[ DEVICES ]",
+            "[ SETTINGS ]",
             "[ IMG ]",
             "[ CLEAR ]",
             "[ INFO ]",

@@ -11,6 +11,7 @@ mod identity;
 mod image;
 mod link;
 mod proto;
+mod update;
 
 use std::io::Write;
 
@@ -28,8 +29,8 @@ USAGE:
 
 Run it on both devices. Open DEVICES on one device, pick the other device, then
 accept the request on that device. Each chat is encrypted and shows a 6-digit
-code that must match on both screens. No browser, no web view, no account, no
-server, no root.
+code that must match on both screens. Open SETTINGS in the window to update
+Nullwave from GitHub. No browser, no web view, no account, no server, no root.
 Primary target: Fedora Linux (GNOME, or Niri with DMS); needs GTK 4.12 or newer.
 macOS: the port has started (GTK 4 from Homebrew, Apple CoreBluetooth); on a Mac,
 ./macos-app.sh builds Nullwave.app (not tested yet; no prebuilt macOS app). See README.";

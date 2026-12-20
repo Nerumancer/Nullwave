@@ -45,6 +45,11 @@ yet). See [macOS port (in progress)](#macos-port-in-progress).
   small keepalive every 10 seconds during a chat. It does not keep the radio
   busy between these moments, so headphones and other Bluetooth apps keep
   working.
+- **Update from the app.** Open `[ SETTINGS ]` and click `[ UPDATE ]`. Nullwave
+  reads `install.sh` from GitHub, downloads the newest Linux x86_64 build,
+  checks it against the SHA-256 in `install.sh`, and swaps it in for the
+  running program. Close and reopen Nullwave to use the new build. If the
+  check fails, nothing is changed.
 - **Text and images.** Text is sent as UTF-8. Pick a PNG or JPEG picture with
   the `[ IMG ]` button or drag and drop a file onto the window. An image is
   shrunk to at most 112 px on its long edge and re-encoded as low-quality JPEG
@@ -56,14 +61,14 @@ yet). See [macOS port (in progress)](#macos-port-in-progress).
 - **Messaging-app layout with a terminal look.** Dark background, monospace
   text and green highlights. The top bar holds the logo, `NULLWAVE`, your
   advertisement name `nw-…` with the link state, and the `[ DEVICES ]`,
-  `[ INFO ]` and `[ HELP ]` buttons. Below it is a status line (`IDLE`,
+  `[ SETTINGS ]`, `[ INFO ]` and `[ HELP ]` buttons. Below it is a status line (`IDLE`,
   `SCANNING`, `WAITING`, `REQUEST`, `READY`, `STARTING` or `RADIO ERROR`) and
   the chat name (`NEW CHAT` or the peer's user name with `ENCRYPTED`). The
   chat log has `YOU`, peer, `SYS` and `ERROR` rows with times, selectable text
   and inline image thumbnails. Below it are the message row (`>` prompt, text
   box and `SEND` button) and the `[ IMG ]` and `[ CLEAR ]` buttons.
-  `DEVICES`, a chat request, `INFO`, `HELP` and the clear-chat question open
-  in a centered panel on a dimmed window. Close a normal panel with its
+  `DEVICES`, `SETTINGS`, a chat request, `INFO`, `HELP` and the clear-chat
+  question open in a centered panel on a dimmed window. Close a normal panel with its
   `[ X ]` button, with `Esc`, or by clicking outside it. A chat request has no
   close button: the user must click `[ ACCEPT ]` or `[ DECLINE ]`. There are
   no slash commands to learn.
@@ -94,8 +99,9 @@ The installer runs as your normal user and:
 It downloads and installs about **1.4 MB** in total. It does not need Rust,
 Cargo, rustup, gcc, `sudo`, or any other package. It changes nothing on the
 system: no package installs, no Bluetooth settings, drivers, kernel modules,
-udev rules, services or `/etc/bluetooth` edits. To update Nullwave later, run
-the same one-line command again.
+udev rules, services or `/etc/bluetooth` edits. To update Nullwave later, open
+`[ SETTINGS ]` in the window and click `[ UPDATE ]` (see
+[Updates](#updates)), or run the same one-line command again.
 
 **Requirement:** the GTK 4.12 or newer runtime (`libgtk-4.so.1`). Fedora
 Workstation with GNOME already has it. If it is missing, run
@@ -187,7 +193,7 @@ command. It has not been run on a Mac yet. `install.sh` stops on macOS.
   `crypto.rs`, `desktop.rs` and `doctor.rs` type-check for
   `aarch64-apple-darwin` and `x86_64-apple-darwin` (the radio and crypto files
   use the real crates, including the `webbluetooth` Apple backend; GTK is
-  stubbed for `doctor.rs`), and all 52 Linux tests pass.
+  stubbed for `doctor.rs`), and all 61 Linux tests pass.
   `macos-app.sh` was run with stand-ins for the macOS tools, and its
   `Info.plist` template was parsed as a plist. Nothing was linked, built with
   real GTK or run on macOS yet.
@@ -385,8 +391,8 @@ The window works like a small chat app:
 
 - **Top bar**: the wave logo, `NULLWAVE`, your advertisement name (`nw-...`)
   with the link state (`IDLE`, `SCANNING`, `WAITING`, `REQUEST`, `LINKED`,
-  `STARTING` or `RADIO ERROR`), and the `[ DEVICES ]`, `[ INFO ]` and
-  `[ HELP ]` buttons.
+  `STARTING` or `RADIO ERROR`), and the `[ DEVICES ]`, `[ SETTINGS ]`,
+  `[ INFO ]` and `[ HELP ]` buttons.
 - **Status line**: `STATUS` with the state word, and the chat name (`NEW CHAT`
   or the peer's user name with `ENCRYPTED`).
 - **Chat log**: your messages under `YOU`, the other device's messages under
@@ -397,8 +403,9 @@ The window works like a small chat app:
 - **Message row**: type after `>` and press `Enter` or click `SEND` to send.
   `[ IMG ]` opens a file picker for a PNG or JPEG picture. `[ CLEAR ]` asks
   before it clears this chat on this device.
-- **Panels**: `[ DEVICES ]`, a chat request, `[ INFO ]`, `[ HELP ]` and the
-  clear-chat question open in a centered panel over a dimmed window. Close a
+- **Panels**: `[ DEVICES ]`, `[ SETTINGS ]`, a chat request, `[ INFO ]`,
+  `[ HELP ]` and the clear-chat question open in a centered panel over a
+  dimmed window. Close a
   normal panel with `Esc`, its `[ X ]` button, or a click outside the panel.
   Scroll a long panel with the mouse wheel.
 
@@ -407,6 +414,8 @@ The window works like a small chat app:
 | `[ DEVICES ]` | scan for nearby devices (up to 8 seconds) and show the list |
 | click a device in the list | send a chat request to that device |
 | `[ ACCEPT ]` / `[ DECLINE ]` | answer a chat request on this device |
+| `[ SETTINGS ]` | app version, source and the `[ UPDATE ]` button |
+| `[ UPDATE ]` | check GitHub for a newer build; install it after the hash check |
 | type + `Enter` | send the message |
 | `SEND` button | send the message |
 | `[ IMG ]` | choose a PNG or JPEG picture to send |
@@ -433,6 +442,32 @@ chat always starts with new keys and a new check code.
 To stop a chat, close Nullwave on either device (or wait for the other side to
 disappear). Both sides return to `IDLE`, drop the link and go back to slow
 advertising.
+
+## Updates
+Open `[ SETTINGS ]` in the top bar and click `[ UPDATE ]`. Nullwave then:
+
+1. downloads `install.sh` from the `main` branch of
+   `github.com/Nerumancer/Nullwave` with `curl` (https only);
+2. reads `BINARY_NAME` and `BINARY_SHA256` from it;
+3. compares that version with the running version. If GitHub has no newer
+   build, the panel says `you already have the newest version (<version>).`;
+4. otherwise downloads that binary from the `dist/` folder on the same branch;
+5. checks the download against the SHA-256 from `install.sh`. A mismatch stops
+   the update and nothing is changed;
+6. writes the new file next to the running program and renames it into place
+   (the old file is replaced in one step, mode 0755).
+
+The panel then says `updated from <old> to <new>. close Nullwave and open it
+again to use the new version.` The running window keeps the old build until
+you close it. If a download or check fails, the panel shows the reason and
+the installed program stays as it was.
+
+The in-app update works on **Linux x86_64 only** (there is no prebuilt macOS
+app yet). It needs `curl`, which Fedora Workstation already has, and access to
+`raw.githubusercontent.com`. It does not run `sudo`, `dnf` or any installer
+script. The install folder must be writable by your user: for the normal
+install (`~/.local/bin/nullwave`) it is. If not, the panel says so and you can
+run the one-line install command instead.
 
 ## How the link works
 - **GATT service** `b1e5e4d2-7c3a-4f6b-9d21-5a8c3e0f4b10`
@@ -505,6 +540,12 @@ the sending device.
 - **macOS is untested.** There is no prebuilt macOS app or installer yet, and
   the `.app` build script has not been run on a Mac. See
   [macOS port (in progress)](#macos-port-in-progress).
+- **In-app update is Linux x86_64 only and needs GitHub.** `[ UPDATE ]` checks
+  the hash from `install.sh`, so the download must match the file the
+  repository points to at that moment. If GitHub is unreachable, if `curl` is
+  missing or if the program file is not writable, the panel shows the reason
+  and nothing changes. On macOS the button explains that the in-app update is
+  Linux-only.
 - BLE is for small, chat-sized data. A few KB image is fine; large files are
   not. Link speed depends on the two adapters (typically tens of KB/s).
 - **Encryption is new and untested on real radios.** The crypto module has
@@ -529,7 +570,7 @@ assets/icon-{48,64,128,256,512,1024}.png  app icon sizes (Linux uses 48-256; mac
 assets/logo-mark.png              small wave logo for the window top bar
 assets/style.css                  dark terminal-style window theme
 src/main.rs                       entry point and command-line flags
-src/gui.rs                        GTK 4 window: top bar, chat log, message box, device and request panels, file picker, drag and drop
+src/gui.rs                        GTK 4 window: top bar, chat log, message box, device, settings and request panels, file picker, drag and drop
 src/app.rs                        chat state, device list, request state and formatting (no widgets; unit tested)
 src/desktop.rs                    Linux app-menu entry and icon install/uninstall; a Linux-only note on other systems
 src/ble.rs                        Bluetooth LE: slow advertising, on-demand scan, request/accept, encrypted chat, GATT server/client (BlueZ on Linux, CoreBluetooth on macOS)
@@ -538,6 +579,7 @@ src/proto.rs                      packet format, request/accept/decline, fragmen
 src/image.rs                      shrink + JPEG encode, decode to pixels for the window
 src/identity.rs                   device user name, node id, short advertisement name
 src/link.rs                       events and commands between the window and the radio worker
+src/update.rs                     in-app update: read install.sh from GitHub, download, check SHA-256, replace the binary
 src/doctor.rs                     read-only `--check`: full Linux/BlueZ check; basic platform check on macOS
 ```
 
@@ -579,7 +621,7 @@ To install the built binary, copy it to your PATH:
 
 ### Tests and release builds
 ```sh
-cargo test                # protocol, crypto, image compression, identity, doctor, chat model, desktop files
+cargo test                # protocol, crypto, image compression, identity, doctor, chat model, update, desktop files
 cargo build --release --locked
 
 # Refresh the prebuilt binary used by install.sh. Build it against glibc 2.39
