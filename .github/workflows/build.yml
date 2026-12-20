@@ -85,7 +85,7 @@ jobs:
           targets: x86_64-pc-windows-gnu
       - name: Build and package
         run: |
-          export PATH="/ucrt64/bin:$PATH"
+          export PATH="$(cygpath -u "$USERPROFILE")/.cargo/bin:/ucrt64/bin:$PATH"
           export PKG_CONFIG_PATH="/ucrt64/lib/pkgconfig:/ucrt64/share/pkgconfig"
           export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
           cargo build --release --locked
