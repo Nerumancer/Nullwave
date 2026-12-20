@@ -1,0 +1,114 @@
+name: Build
+
+# Builds Nullwave for Linux, macOS and Windows on every push and pull request.
+# Each job uploads a download artifact; a tag like v0.2.0 also makes a GitHub
+# Release with all three files attached.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    name: Linux x86_64
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Install GTK 4
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Test
+        run: cargo test --locked
+      - name: Build release binary
+        run: cargo build --release --locked
+      - name: Check the prebuilt binary hash
+        run: |
+          grep -q "^BINARY_SHA256=\"$(sha256sum dist/nullwave-0.1.0-linux-x86_64 | cut -d' ' -f1)\"$" install.sh
+      - name: Package
+        run: tar -czf nullwave-linux-x86_64.tar.gz -C target/release nullwave
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nullwave-linux-x86_64
+          path: nullwave-linux-x86_64.tar.gz
+
+  macos:
+    name: macOS (Apple Silicon)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install GTK 4
+        run: brew install gtk4 pkgconf
+      - name: Test
+        run: |
+          export PKG_CONFIG_PATH="$(brew --prefix)/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          cargo test --locked
+      - name: Build Nullwave.app
+        run: ./macos-app.sh
+      - name: Zip the app
+        run: ditto -c -k --keepParent dist/Nullwave.app nullwave-macos-arm64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nullwave-macos-arm64
+          path: nullwave-macos-arm64.zip
+
+  windows:
+    name: Windows x86_64
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-gtk4
+            mingw-w64-x86_64-pkgconf
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - name: Build and package
+        run: |
+          export PATH="/mingw64/bin:$PATH"
+          export PKG_CONFIG_PATH="/mingw64/lib/pkgconfig:/mingw64/share/pkgconfig"
+          export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
+          cargo build --release --locked
+          ./windows-app.sh
+      - name: Zip the folder
+        shell: pwsh
+        run: Compress-Archive -Path dist/nullwave-windows-x86_64 -DestinationPath nullwave-windows-x86_64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nullwave-windows-x86_64
+          path: nullwave-windows-x86_64.zip
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, macos, windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" artifacts/* --title "Nullwave $GITHUB_REF_NAME" --generate-notes
