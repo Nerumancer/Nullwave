@@ -1,8 +1,9 @@
 //! GTK4 desktop window for Nullwave.
 //!
 //! The window looks like a small chat app in a dark terminal style: a top
-//! bar, a status line, the chat log, a message box with a SEND button, action
-//! chips, and overlay panels for INFO, HELP and CLEAR.
+//! bar with the device picker, a status line, the chat log, a message box with
+//! a SEND button, action chips, and overlay panels for DEVICES, a chat
+//! request, INFO, HELP and CLEAR.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -31,6 +32,8 @@ enum PanelKind {
     Info,
     Help,
     Clear,
+    Devices,
+    Request,
 }
 
 struct ViewState {
@@ -39,6 +42,9 @@ struct ViewState {
     rows: Vec<gtk::Widget>,
     /// The open panel, when there is one.
     panel_root: Option<gtk::Box>,
+    panel_kind: Option<PanelKind>,
+    /// Device list state the open DEVICES panel was built from.
+    devices_epoch: u64,
 }
 
 #[derive(Clone)]
@@ -49,7 +55,6 @@ struct Widgets {
     scrim: gtk::Box,
     host_label: gtk::Label,
     status_word: gtk::Label,
-    status_cursor: gtk::Label,
     chat_name: gtk::Label,
     chat_scroll: gtk::ScrolledWindow,
     chat_box: gtk::Box,
@@ -125,6 +130,8 @@ fn build_window(application: &gtk::Application) -> gtk::ApplicationWindow {
         shown_items: 0,
         rows: Vec::new(),
         panel_root: None,
+        panel_kind: None,
+        devices_epoch: 0,
     }));
 
     let window = gtk::ApplicationWindow::new(application);
@@ -154,10 +161,6 @@ fn build_window(application: &gtk::Application) -> gtk::ApplicationWindow {
     brand.add_css_class("brand");
     brand.set_valign(gtk::Align::Center);
     topbar.append(&brand);
-    let tag = gtk::Label::new(Some("P2P MESSENGER"));
-    tag.add_css_class("tag");
-    tag.set_valign(gtk::Align::Center);
-    topbar.append(&tag);
     let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
     topbar.append(&spacer);
@@ -167,16 +170,15 @@ fn build_window(application: &gtk::Application) -> gtk::ApplicationWindow {
     host_label.set_valign(gtk::Align::Center);
     host_label.set_ellipsize(pango::EllipsizeMode::End);
     topbar.append(&host_label);
+    let devices_button = chip_button("[ DEVICES ]");
+    devices_button.set_tooltip_text(Some("Find a nearby device and pick one to chat with"));
+    topbar.append(&devices_button);
     let info_button = chip_button("[ INFO ]");
-    info_button.set_tooltip_text(Some("Device and link details"));
+    info_button.set_tooltip_text(Some("Device, link and security details"));
     topbar.append(&info_button);
     let help_button = chip_button("[ HELP ]");
     help_button.set_tooltip_text(Some("Controls and buttons"));
     topbar.append(&help_button);
-    let star = gtk::Label::new(Some("★"));
-    star.add_css_class("star");
-    star.set_valign(gtk::Align::Center);
-    topbar.append(&star);
     root.append(&topbar);
 
     // ---- Status line ------------------------------------------------------
@@ -185,13 +187,10 @@ fn build_window(application: &gtk::Application) -> gtk::ApplicationWindow {
     let status_label = gtk::Label::new(Some("STATUS"));
     status_label.add_css_class("status-label");
     statusline.append(&status_label);
-    let status_word = gtk::Label::new(Some("SEARCHING"));
+    let status_word = gtk::Label::new(Some("IDLE"));
     status_word.add_css_class("status-word");
     status_word.add_css_class("warn");
     statusline.append(&status_word);
-    let status_cursor = gtk::Label::new(Some("▌"));
-    status_cursor.add_css_class("cursor");
-    statusline.append(&status_cursor);
     let status_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     status_spacer.set_hexpand(true);
     statusline.append(&status_spacer);
@@ -203,9 +202,7 @@ fn build_window(application: &gtk::Application) -> gtk::ApplicationWindow {
     // ---- Chat log ---------------------------------------------------------
     let chat_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
     chat_box.add_css_class("chat");
-    let hint = gtk::Label::new(Some(
-        "> waiting for the other device. start nullwave on both devices.",
-    ));
+    let hint = gtk::Label::new(Some(""));
     hint.add_css_class("hint");
     hint.set_xalign(0.0);
     hint.set_hexpand(true);
@@ -221,11 +218,6 @@ fn build_window(application: &gtk::Application) -> gtk::ApplicationWindow {
     root.append(&chat_scroll);
 
     // ---- Composer ---------------------------------------------------------
-    let composer_label = gtk::Label::new(Some("MSG"));
-    composer_label.add_css_class("composer-label");
-    composer_label.set_xalign(0.0);
-    root.append(&composer_label);
-
     let entry_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     entry_box.add_css_class("entry-box");
     let prompt = gtk::Label::new(Some(">"));
@@ -262,10 +254,6 @@ fn build_window(application: &gtk::Application) -> gtk::ApplicationWindow {
     note_left.set_hexpand(true);
     note_left.set_ellipsize(pango::EllipsizeMode::End);
     footer.append(&note_left);
-    let note_right = gtk::Label::new(Some("Enter sends · Esc closes a panel or clears the box"));
-    note_right.set_xalign(1.0);
-    note_right.add_css_class("panel-note");
-    footer.append(&note_right);
     root.append(&footer);
 
     // ---- Overlay scrim ----------------------------------------------------
@@ -289,7 +277,6 @@ fn build_window(application: &gtk::Application) -> gtk::ApplicationWindow {
         scrim,
         host_label,
         status_word,
-        status_cursor,
         chat_name,
         chat_scroll,
         chat_box,
@@ -299,12 +286,19 @@ fn build_window(application: &gtk::Application) -> gtk::ApplicationWindow {
 
     // ---- Signals ----------------------------------------------------------
     {
-        // A press outside the open panel closes it.
-        let (win, w2, v2) = (window.clone(), widgets.clone(), view.clone());
+        // A press outside the open panel closes it. A chat request is not a
+        // normal panel: it stays until the user picks ACCEPT or DECLINE.
+        let (win, w2, m2, v2) = (window.clone(), widgets.clone(), model.clone(), view.clone());
         let click = gtk::GestureClick::new();
         click.set_propagation_phase(gtk::PropagationPhase::Capture);
         click.connect_pressed(move |_, _, x, y| {
-            let panel = v2.borrow().panel_root.clone();
+            let (panel, kind) = {
+                let v = v2.borrow();
+                (v.panel_root.clone(), v.panel_kind)
+            };
+            if kind == Some(PanelKind::Request) {
+                return;
+            }
             let Some(panel) = panel else { return };
             let Some(bounds) = panel.compute_bounds(&win) else {
                 return;
@@ -315,7 +309,7 @@ fn build_window(application: &gtk::Application) -> gtk::ApplicationWindow {
                 && y >= by
                 && y < by + bounds.height() as f64;
             if !inside {
-                close_panel_deferred(&w2, &v2);
+                close_panel_deferred(&m2, &w2, &v2);
             }
         });
         window.add_controller(click);
@@ -327,6 +321,29 @@ fn build_window(application: &gtk::Application) -> gtk::ApplicationWindow {
     {
         let (m, w, v) = (model.clone(), widgets.clone(), view.clone());
         widgets.entry.connect_activate(move |_| do_send(&m, &w, &v));
+    }
+    {
+        let (m, w, v) = (model.clone(), widgets.clone(), view.clone());
+        devices_button.connect_clicked(move |_| {
+            let is_open = v.borrow().panel_kind == Some(PanelKind::Devices);
+            if is_open {
+                close_panel(&m, &w, &v);
+                return;
+            }
+            let scanning = {
+                let mut model = m.borrow_mut();
+                if model.is_connected() {
+                    false
+                } else {
+                    model.start_scan();
+                    true
+                }
+            };
+            open_panel(PanelKind::Devices, &m, &w, &v);
+            if scanning {
+                sync(&m, &w, &v);
+            }
+        });
     }
     {
         let (m, w, v) = (model.clone(), widgets.clone(), view.clone());
@@ -353,15 +370,19 @@ fn build_window(application: &gtk::Application) -> gtk::ApplicationWindow {
         });
     }
     {
-        let (w, v) = (widgets.clone(), view.clone());
+        let (m, w, v) = (model.clone(), widgets.clone(), view.clone());
         let key = gtk::EventControllerKey::new();
         key.connect_key_pressed(move |_, keyval, _, _| {
             if keyval == gdk::Key::Escape {
-                if v.borrow().panel_root.is_some() {
-                    close_panel(&w, &v);
-                } else {
-                    w.entry.set_text("");
-                    w.entry.grab_focus();
+                let open_kind = v.borrow().panel_kind;
+                match open_kind {
+                    // A chat request waits for ACCEPT or DECLINE.
+                    Some(PanelKind::Request) => {}
+                    Some(_) => close_panel(&m, &w, &v),
+                    None => {
+                        w.entry.set_text("");
+                        w.entry.grab_focus();
+                    }
                 }
                 glib::Propagation::Stop
             } else {
@@ -405,14 +426,6 @@ fn build_window(application: &gtk::Application) -> gtk::ApplicationWindow {
             if m.borrow_mut().handle_events() {
                 sync(&m, &w, &v);
             }
-            glib::ControlFlow::Continue
-        });
-    }
-    // Blinking cursor block on the status line.
-    {
-        let cursor = widgets.status_cursor.clone();
-        glib::timeout_add_local(Duration::from_millis(600), move || {
-            cursor.set_visible(!cursor.is_visible());
             glib::ControlFlow::Continue
         });
     }
@@ -476,43 +489,79 @@ fn scroll_to_bottom(scroll: &gtk::ScrolledWindow) {
 
 /// Copy the model state into the widgets and append any new chat rows.
 fn sync(model: &Rc<RefCell<App>>, w: &Widgets, view: &Rc<RefCell<ViewState>>) {
-    let m = model.borrow();
-    let (link_word, link_tone) = m.link_word();
-    w.host_label
-        .set_label(&format!("{} :: {link_word}", m.identity().adv_name()));
+    let (
+        link_label,
+        link_tone,
+        status_text,
+        status_tone,
+        chat_name,
+        hint_text,
+        epoch,
+        total,
+        pending,
+        devices_epoch,
+    ) = {
+        let m = model.borrow();
+        let (link_word, link_tone) = m.link_word();
+        let (status_word, status_tone) = m.status_word();
+        (
+            format!("{} :: {link_word}", m.identity().adv_name()),
+            link_tone,
+            status_word,
+            status_tone,
+            m.chat_name(),
+            m.hint_text(),
+            m.chat_epoch(),
+            m.items().len(),
+            m.pending_request().is_some(),
+            m.devices_epoch(),
+        )
+    };
+    w.host_label.set_label(&link_label);
     set_tone(&w.host_label, link_tone);
-    let (status_word, status_tone) = m.status_word();
-    w.status_word.set_label(status_word);
+    w.status_word.set_label(status_text);
     set_tone(&w.status_word, status_tone);
-    w.chat_name.set_label(&m.chat_name());
+    w.chat_name.set_label(&chat_name);
+    w.hint.set_label(&hint_text);
 
-    let epoch = m.chat_epoch();
-    let total = m.items().len();
-    let mut view = view.borrow_mut();
-    let cleared = view.chat_epoch != epoch;
-    if cleared {
-        for row in view.rows.drain(..) {
-            w.chat_box.remove(&row);
+    let (follow, added, open_kind, view_epoch) = {
+        let mut view = view.borrow_mut();
+        let cleared = view.chat_epoch != epoch;
+        if cleared {
+            for row in view.rows.drain(..) {
+                w.chat_box.remove(&row);
+            }
+            view.shown_items = 0;
+            view.chat_epoch = epoch;
+            w.chat_scroll.vadjustment().set_value(0.0);
         }
-        view.shown_items = 0;
-        view.chat_epoch = epoch;
-        w.chat_scroll.vadjustment().set_value(0.0);
-    }
-    let follow = near_bottom(&w.chat_scroll);
-    let mut added = false;
-    while view.shown_items < total {
-        let item: &ChatItem = &m.items()[view.shown_items];
-        let row = build_row(item);
-        w.chat_box.append(&row);
-        view.rows.push(row);
-        view.shown_items += 1;
-        added = true;
-    }
+        let follow = near_bottom(&w.chat_scroll);
+        let mut added = false;
+        {
+            let m = model.borrow();
+            while view.shown_items < total {
+                let item: &ChatItem = &m.items()[view.shown_items];
+                let row = build_row(item);
+                w.chat_box.append(&row);
+                view.rows.push(row);
+                view.shown_items += 1;
+                added = true;
+            }
+        }
+        (follow, added, view.panel_kind, view.devices_epoch)
+    };
     w.hint.set_visible(total == 0);
-    drop(view);
-    drop(m);
     if added && follow {
         scroll_to_bottom(&w.chat_scroll);
+    }
+
+    // Panels that follow the model state.
+    if pending && open_kind != Some(PanelKind::Request) {
+        open_panel(PanelKind::Request, model, w, view);
+    } else if !pending && open_kind == Some(PanelKind::Request) {
+        close_panel(model, w, view);
+    } else if open_kind == Some(PanelKind::Devices) && view_epoch != devices_epoch {
+        replace_panel(PanelKind::Devices, model, w, view);
     }
 }
 
@@ -582,21 +631,27 @@ fn build_row(item: &ChatItem) -> gtk::Widget {
 
 /// Close the panel on the next idle turn, after the clicked button has
 /// finished its own handling.
-fn close_panel_deferred(w: &Widgets, view: &Rc<RefCell<ViewState>>) {
-    let (w, view) = (w.clone(), view.clone());
-    glib::idle_add_local_once(move || close_panel(&w, &view));
+fn close_panel_deferred(model: &Rc<RefCell<App>>, w: &Widgets, view: &Rc<RefCell<ViewState>>) {
+    let (m, w, view) = (model.clone(), w.clone(), view.clone());
+    glib::idle_add_local_once(move || close_panel(&m, &w, &view));
 }
 
-fn close_panel(w: &Widgets, view: &Rc<RefCell<ViewState>>) {
-    let mut v = view.borrow_mut();
-    if let Some(panel) = v.panel_root.take() {
-        w.overlay.remove_overlay(&panel);
+fn close_panel(model: &Rc<RefCell<App>>, w: &Widgets, view: &Rc<RefCell<ViewState>>) {
+    let was_kind = {
+        let mut v = view.borrow_mut();
+        let kind = v.panel_kind.take();
+        if let Some(panel) = v.panel_root.take() {
+            w.overlay.remove_overlay(&panel);
+        }
+        kind
+    };
+    if was_kind == Some(PanelKind::Devices) {
+        model.borrow_mut().stop_scan();
     }
     w.scrim.set_visible(false);
     // Give the keyboard back to the chat. The root box is insensitive while a
     // panel is open, so Tab and Enter cannot reach the buttons behind it.
     w.root.set_sensitive(true);
-    drop(v);
     w.entry.grab_focus();
     // Keep the draft ready to edit: cursor at the end, nothing selected.
     let entry = w.entry.clone();
@@ -606,24 +661,59 @@ fn close_panel(w: &Widgets, view: &Rc<RefCell<ViewState>>) {
     });
 }
 
+/// Show a panel. An already open panel is replaced.
 fn open_panel(
     kind: PanelKind,
     model: &Rc<RefCell<App>>,
     w: &Widgets,
     view: &Rc<RefCell<ViewState>>,
 ) {
-    if view.borrow().panel_root.is_some() {
-        close_panel(w, view);
+    let had_panel = view.borrow().panel_root.is_some();
+    if had_panel {
+        let old = view.borrow_mut().panel_root.take();
+        if let Some(old) = old {
+            w.overlay.remove_overlay(&old);
+        }
     }
+    w.scrim.set_visible(true);
+    if !had_panel {
+        // Make the chat behind the panel insensitive on the next idle turn,
+        // after the clicked button has finished its own handling. This keeps
+        // Tab and Enter inside the panel while it is open.
+        let root = w.root.clone();
+        glib::idle_add_local_once(move || root.set_sensitive(false));
+    }
+    show_panel(kind, model, w, view);
+}
+
+/// Redraw the open panel with fresh model data.
+fn replace_panel(
+    kind: PanelKind,
+    model: &Rc<RefCell<App>>,
+    w: &Widgets,
+    view: &Rc<RefCell<ViewState>>,
+) {
+    let old = view.borrow_mut().panel_root.take();
+    if let Some(old) = old {
+        w.overlay.remove_overlay(&old);
+    }
+    show_panel(kind, model, w, view);
+}
+
+fn show_panel(
+    kind: PanelKind,
+    model: &Rc<RefCell<App>>,
+    w: &Widgets,
+    view: &Rc<RefCell<ViewState>>,
+) {
     let (panel, focus_target) = build_panel(kind, model, w, view);
     w.overlay.add_overlay(&panel);
-    w.scrim.set_visible(true);
-    // Make the chat behind the panel insensitive on the next idle turn, after
-    // the clicked button has finished its own handling. This keeps Tab and
-    // Enter inside the panel while it is open.
-    let root = w.root.clone();
-    glib::idle_add_local_once(move || root.set_sensitive(false));
-    view.borrow_mut().panel_root = Some(panel);
+    {
+        let mut v = view.borrow_mut();
+        v.panel_root = Some(panel);
+        v.panel_kind = Some(kind);
+        v.devices_epoch = model.borrow().devices_epoch();
+    }
     if let Some(target) = focus_target {
         target.grab_focus();
     }
@@ -639,6 +729,8 @@ fn build_panel(
         PanelKind::Info => "INFO",
         PanelKind::Help => "HELP",
         PanelKind::Clear => "CLEAR CHAT",
+        PanelKind::Devices => "DEVICES",
+        PanelKind::Request => "CHAT REQUEST",
     };
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
     panel.add_css_class("panel");
@@ -653,15 +745,18 @@ fn build_panel(
     title.set_xalign(0.0);
     title.set_hexpand(true);
     bar.append(&title);
-    let close = chip_button("[ X ]");
-    {
-        let (ww, vv) = (w.clone(), view.clone());
-        close.connect_clicked(move |_| close_panel_deferred(&ww, &vv));
+    let mut default_focus: Option<gtk::Widget> = None;
+    // A chat request has no close button: the user must accept or decline.
+    if kind != PanelKind::Request {
+        let close = chip_button("[ X ]");
+        {
+            let (m, ww, vv) = (model.clone(), w.clone(), view.clone());
+            close.connect_clicked(move |_| close_panel_deferred(&m, &ww, &vv));
+        }
+        bar.append(&close);
+        default_focus = Some(close.upcast());
     }
-    bar.append(&close);
     panel.append(&bar);
-
-    let mut default_focus: Option<gtk::Widget> = Some(close.upcast());
 
     match kind {
         PanelKind::Info => {
@@ -771,8 +866,8 @@ fn build_panel(
             let clear = chip_button("[ CLEAR ]");
             clear.add_css_class("danger");
             {
-                let (ww, vv) = (w.clone(), view.clone());
-                cancel.connect_clicked(move |_| close_panel_deferred(&ww, &vv));
+                let (m, ww, vv) = (model.clone(), w.clone(), view.clone());
+                cancel.connect_clicked(move |_| close_panel_deferred(&m, &ww, &vv));
             }
             {
                 let (m, ww, vv) = (model.clone(), w.clone(), view.clone());
@@ -780,7 +875,7 @@ fn build_panel(
                     m.borrow_mut().clear_chat();
                     let (m, ww, vv) = (m.clone(), ww.clone(), vv.clone());
                     glib::idle_add_local_once(move || {
-                        close_panel(&ww, &vv);
+                        close_panel(&m, &ww, &vv);
                         sync(&m, &ww, &vv);
                     });
                 });
@@ -789,6 +884,187 @@ fn build_panel(
             buttons.append(&clear);
             panel.append(&buttons);
             default_focus = Some(cancel.upcast());
+        }
+        PanelKind::Devices => {
+            let (devices, scanning, note, connected) = {
+                let m = model.borrow();
+                (
+                    m.devices().to_vec(),
+                    m.is_scanning(),
+                    m.scan_note().map(|text| text.to_string()),
+                    m.is_connected(),
+                )
+            };
+            let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
+            body.add_css_class("panel-body");
+            let status_text = if connected {
+                "a chat is open. finish it before you pick another device.".to_string()
+            } else if scanning {
+                "scanning for nearby devices... (up to 8 seconds)".to_string()
+            } else if let Some(note) = &note {
+                note.clone()
+            } else if devices.is_empty() {
+                "no Nullwave devices found. run Nullwave on the other device and keep both windows open.".to_string()
+            } else {
+                format!(
+                    "{} device(s) found. pick one to ask for a chat.",
+                    devices.len()
+                )
+            };
+            let status_label = gtk::Label::new(Some(&status_text));
+            status_label.add_css_class(if note.is_some() && !scanning && !connected {
+                "panel-warning"
+            } else {
+                "panel-note"
+            });
+            status_label.set_xalign(0.0);
+            status_label.set_wrap(true);
+            status_label.set_max_width_chars(60);
+            body.append(&status_label);
+
+            let mut first_device: Option<gtk::Button> = None;
+            for device in &devices {
+                let button = gtk::Button::new();
+                button.add_css_class("chip");
+                button.add_css_class("device");
+                button.set_halign(gtk::Align::Fill);
+                button.set_sensitive(!connected);
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+                let name = gtk::Label::new(Some(&device.name));
+                name.add_css_class("device-name");
+                name.set_xalign(0.0);
+                row.append(&name);
+                let detail_text = device.detail();
+                if !detail_text.is_empty() {
+                    let detail = gtk::Label::new(Some(&detail_text));
+                    detail.add_css_class("device-detail");
+                    detail.set_hexpand(true);
+                    detail.set_xalign(1.0);
+                    row.append(&detail);
+                }
+                button.set_child(Some(&row));
+                let (id, name) = (device.id.clone(), device.name.clone());
+                let (m, ww, vv) = (model.clone(), w.clone(), view.clone());
+                button.connect_clicked(move |_| {
+                    m.borrow_mut().connect(&id, &name);
+                    let (m, ww, vv) = (m.clone(), ww.clone(), vv.clone());
+                    glib::idle_add_local_once(move || {
+                        close_panel(&m, &ww, &vv);
+                        sync(&m, &ww, &vv);
+                    });
+                });
+                if first_device.is_none() {
+                    first_device = Some(button.clone());
+                }
+                body.append(&button);
+            }
+            panel.append(&panel_scroll(&body));
+
+            let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            buttons.add_css_class("panel-buttons");
+            buttons.set_halign(gtk::Align::End);
+            let scan = chip_button(if scanning {
+                "[ SCANNING... ]"
+            } else {
+                "[ SCAN ]"
+            });
+            scan.set_sensitive(!scanning && !connected);
+            {
+                let (m, ww, vv) = (model.clone(), w.clone(), view.clone());
+                scan.connect_clicked(move |_| {
+                    m.borrow_mut().start_scan();
+                    // sync() sees the new device-list epoch and redraws this
+                    // panel, so the button now shows SCANNING.
+                    let (m, ww, vv) = (m.clone(), ww.clone(), vv.clone());
+                    glib::idle_add_local_once(move || sync(&m, &ww, &vv));
+                });
+            }
+            buttons.append(&scan);
+            panel.append(&buttons);
+            if !connected {
+                default_focus = Some(
+                    first_device
+                        .map(|button| button.upcast())
+                        .unwrap_or_else(|| scan.clone().upcast()),
+                );
+            }
+        }
+        PanelKind::Request => {
+            let request = model.borrow().pending_request().cloned();
+            let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
+            body.add_css_class("panel-body");
+            if let Some(request) = request {
+                let heading = gtk::Label::new(Some(&format!(
+                    "{} wants to start an encrypted chat.",
+                    request.peer
+                )));
+                heading.add_css_class("panel-warning");
+                heading.set_xalign(0.0);
+                heading.set_wrap(true);
+                heading.set_max_width_chars(60);
+                body.append(&heading);
+
+                let code_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+                let code_label = gtk::Label::new(Some("CHECK CODE"));
+                code_label.add_css_class("field-label");
+                code_label.set_xalign(0.0);
+                code_label.set_size_request(122, -1);
+                let code = gtk::Label::new(Some(&request.code));
+                code.add_css_class("code");
+                code.set_xalign(0.0);
+                code.set_selectable(true);
+                code_row.append(&code_label);
+                code_row.append(&code);
+                body.append(&code_row);
+
+                let note = gtk::Label::new(Some(
+                    "Accept only if the other screen shows the same code. Nothing is sent until you accept.",
+                ));
+                note.add_css_class("panel-note");
+                note.set_xalign(0.0);
+                note.set_wrap(true);
+                note.set_max_width_chars(60);
+                body.append(&note);
+                panel.append(&panel_scroll(&body));
+
+                let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                buttons.add_css_class("panel-buttons");
+                buttons.set_halign(gtk::Align::End);
+                let decline = chip_button("[ DECLINE ]");
+                decline.add_css_class("danger");
+                let accept = chip_button("[ ACCEPT ]");
+                accept.add_css_class("accept");
+                {
+                    let (m, ww, vv) = (model.clone(), w.clone(), view.clone());
+                    decline.connect_clicked(move |_| {
+                        m.borrow_mut().respond(false);
+                        // sync() sees the request is gone and closes the panel.
+                        let (m, ww, vv) = (m.clone(), ww.clone(), vv.clone());
+                        glib::idle_add_local_once(move || sync(&m, &ww, &vv));
+                    });
+                }
+                {
+                    let (m, ww, vv) = (model.clone(), w.clone(), view.clone());
+                    accept.connect_clicked(move |_| {
+                        m.borrow_mut().respond(true);
+                        let (m, ww, vv) = (m.clone(), ww.clone(), vv.clone());
+                        glib::idle_add_local_once(move || {
+                            close_panel(&m, &ww, &vv);
+                            sync(&m, &ww, &vv);
+                        });
+                    });
+                }
+                buttons.append(&decline);
+                buttons.append(&accept);
+                panel.append(&buttons);
+                default_focus = Some(decline.upcast());
+            } else {
+                let idle = gtk::Label::new(Some("no chat request is waiting."));
+                idle.add_css_class("panel-note");
+                idle.set_xalign(0.0);
+                body.append(&idle);
+                panel.append(&body);
+            }
         }
     }
     (panel, default_focus)

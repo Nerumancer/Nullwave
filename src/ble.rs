@@ -1,13 +1,19 @@
 //! Bluetooth Low Energy link.
 //!
-//! Both devices do the same two things at once:
-//!   1. advertise a small GATT service and wait for a connection, and
-//!   2. scan for another Nullwave advertisement.
+//! Nullwave keeps the radio quiet unless the user asks for something:
 //!
-//! Only one side may open the connection, so the device with the larger id
-//! connects and the other one accepts. Once connected, the two directions are
-//! symmetric for the user: the connecting side writes the RX characteristic,
-//! the advertising side notifies the TX characteristic.
+//! * Idle: the app advertises its small GATT service at a slow interval so
+//!   another device can find it. It does not scan.
+//! * Device list: the user opens DEVICES and Nullwave scans for up to 8
+//!   seconds. The list shows each Nullwave device it hears.
+//! * Chat request: the user picks a device. Nullwave connects to it and sends
+//!   a `Request` with its name and a fresh public key. The other device shows
+//!   the request in its window. Nothing is shared until the user there
+//!   accepts.
+//! * Chat: both sides mix the two keys into session keys. Every text and
+//!   image is encrypted before it is split into BLE packets. A small keepalive
+//!   goes out every 10 seconds. When the chat ends, the scan and advertising
+//!   state goes back to idle.
 //!
 //! The link logic is the same on Linux and macOS. The `webbluetooth` crate
 //! uses BlueZ on Linux and Apple's CoreBluetooth on macOS (both scanning and
@@ -22,21 +28,35 @@ use webbluetooth::peripheral::{
     Service,
 };
 use webbluetooth::prelude::*;
-use webbluetooth::{Availability, Bluetooth};
-
-use crate::identity::{Identity, parse_adv_name, should_connect};
-use crate::link::{LinkEvent, Outgoing};
-use crate::proto::{
-    Assembler, Kind, MAX_MESSAGE_BYTES, MAX_PACKET, MIN_PACKET, Message, RX_UUID, SERVICE_UUID,
-    TX_UUID, fragment, hello_payload,
+use webbluetooth::{
+    Availability, Bluetooth, BluetoothDevice, Candidates, DeviceChooser, DeviceFilter,
+    LeScanOptions, RequestDeviceOptions,
 };
 
-const ADV_MIN: Duration = Duration::from_millis(100);
-const ADV_MAX: Duration = Duration::from_millis(150);
+use crate::crypto::{self, Handshake, Session};
+use crate::identity::{Identity, parse_adv_name};
+use crate::link::{DeviceInfo, LinkEvent, Outgoing};
+use crate::proto::{
+    Assembler, Kind, MAX_PACKET, MAX_PLAIN_BYTES, MIN_PACKET, Message, PUBLIC_KEY_LEN, RX_UUID,
+    SERVICE_UUID, TX_UUID, decline_payload, fragment, handshake_payload,
+};
+
+/// Slow advertising interval: about one short advertisement per second, so
+/// other Bluetooth apps keep most of the radio time.
+const ADV_MIN: Duration = Duration::from_millis(1000);
+const ADV_MAX: Duration = Duration::from_millis(1200);
+/// One device-list scan is limited to this window.
+const SCAN_WINDOW: Duration = Duration::from_secs(8);
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(12);
-const HEARTBEAT: Duration = Duration::from_secs(2);
-const PEER_TIMEOUT: Duration = Duration::from_secs(9);
+/// How long the acceptor has to click ACCEPT or DECLINE.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long the requester waits for that answer (a little longer, so the
+/// acceptor's timeout or decline arrives first).
+const REPLY_TIMEOUT: Duration = Duration::from_secs(70);
+/// Small traffic while a chat is open.
+const HEARTBEAT: Duration = Duration::from_secs(10);
+const PEER_TIMEOUT: Duration = Duration::from_secs(25);
 /// Small pause between notifications so slower stacks do not drop them.
 const NOTIFY_GAP: Duration = Duration::from_millis(10);
 
@@ -85,44 +105,116 @@ fn send_event(events: &mpsc::UnboundedSender<LinkEvent>, event: LinkEvent) {
 enum SessionEnd {
     /// The user quit.
     Shutdown,
-    /// A connected session ended. Tell the UI and look for a peer again.
-    PeerGone(String),
-    /// A connection attempt failed before it was usable. Try again.
+    /// An open chat ended. Tell the UI and go back to idle.
+    Lost(String),
+    /// A request or handshake ended before a chat opened (the peer left).
+    Ended(String),
+    /// The user (or the peer) declined the request.
+    Declined { peer: String, by_me: bool },
+    /// The link could not open.
     Failed(String),
 }
 
-enum WaitHello {
-    Hello { username: String, max_packet: u16 },
+enum ScanOutcome {
+    Done,
     Shutdown,
-    Closed(String),
+    /// A peer connected to our GATT server while we were scanning.
+    Incoming,
+    /// The user picked a device and it answered.
+    Picked(BluetoothDevice),
+    RequestStreamEnded,
 }
 
-/// Chooses another Nullwave device to connect to.
-///
-/// In normal mode only the device with the larger id connects; the smaller id
-/// stays on its GATT server and accepts. In scan-only mode (this device could
-/// not advertise) it connects to any Nullwave peer it hears.
-struct PeerChooser {
-    my_id: u64,
-    scan_only: bool,
+enum ReqItem {
+    Subscribed,
+    StreamEnded,
+    Ignored,
 }
 
-impl DeviceChooser for PeerChooser {
+/// Answer reads and early writes while waiting for something else. Only a
+/// subscription to our TX notifications starts an incoming session.
+fn classify_request(request: Option<Request>) -> ReqItem {
+    match request {
+        Some(Request::Subscribed { characteristic, .. }) if characteristic.as_str() == TX_UUID => {
+            ReqItem::Subscribed
+        }
+        Some(Request::Read(read)) => {
+            let _ = read.reject(AttError::ReadNotPermitted);
+            ReqItem::Ignored
+        }
+        Some(Request::Write(write)) => {
+            // Writes before the handshake are ignored.
+            write.accept();
+            ReqItem::Ignored
+        }
+        Some(_) => ReqItem::Ignored,
+        None => ReqItem::StreamEnded,
+    }
+}
+
+/// Picks the one device the user clicked in the device list.
+struct PickChooser {
+    target_id: String,
+}
+
+impl DeviceChooser for PickChooser {
     fn choose(&self, mut candidates: Candidates) -> BoxFuture<'static, Option<String>> {
-        let my_id = self.my_id;
-        let scan_only = self.scan_only;
+        let target_id = self.target_id.clone();
         Box::pin(async move {
-            while let Some(candidate) = candidates.next().await {
-                let Some(peer_id) = candidate.name.as_deref().and_then(parse_adv_name) else {
-                    continue;
-                };
-                if should_connect(my_id, peer_id, scan_only) {
-                    return Some(candidate.id);
+            let find = async move {
+                while let Some(candidate) = candidates.next().await {
+                    if candidate.id == target_id {
+                        return Some(candidate.id);
+                    }
                 }
+                None
+            };
+            match timeout(SCAN_WINDOW, find).await {
+                Ok(found) => found,
+                Err(_) => None,
             }
-            None
         })
     }
+}
+
+/// Turn one scan sighting into a device-list entry. Returns `None` for our
+/// own advertisement.
+fn device_info(sighting: &Candidate, identity: &Identity) -> Option<DeviceInfo> {
+    let rssi = sighting.rssi();
+    for name in [
+        sighting.name.as_deref(),
+        sighting.advertisement.local_name.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(announce) = parse_adv_name(name) {
+            if announce.short == identity.short_id() {
+                return None;
+            }
+            return Some(DeviceInfo {
+                id: sighting.id.clone(),
+                short: announce.short,
+                name: announce.name,
+                rssi,
+            });
+        }
+    }
+    // The scan is filtered by our service UUID, so this is a Nullwave device
+    // whose advertisement name did not come through. Show it anyway, so a
+    // stack that hides the name does not hide the device.
+    let name = sighting
+        .name
+        .clone()
+        .or_else(|| sighting.advertisement.local_name.clone())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "Nullwave device".into());
+    Some(DeviceInfo {
+        id: sighting.id.clone(),
+        short: String::new(),
+        name: crate::proto::sanitize_username(&name),
+        rssi,
+    })
 }
 
 async fn run(
@@ -133,8 +225,8 @@ async fn run(
     send_status(&events, "starting Bluetooth...");
 
     let bluetooth = Bluetooth::new();
-    let options = match DeviceFilter::new().service(SERVICE_UUID) {
-        Ok(filter) => RequestDeviceOptions::new().filter(filter),
+    let filter = match DeviceFilter::new().service(SERVICE_UUID) {
+        Ok(filter) => filter,
         Err(e) => {
             send_status(&events, format!("bad service filter: {e}"));
             return;
@@ -150,24 +242,23 @@ async fn run(
                     &events,
                     format!("Bluetooth unavailable: {}", describe_availability(reason)),
                 );
-                if sleep_or_shutdown(Duration::from_secs(3), &mut outgoing).await {
+                if wait_or_note_scan(Duration::from_secs(3), &mut outgoing, &events).await {
                     return;
                 }
                 continue;
             }
             Err(_) => {
                 send_status(&events, RADIO_NO_ANSWER);
-                if sleep_or_shutdown(Duration::from_secs(3), &mut outgoing).await {
+                if wait_or_note_scan(Duration::from_secs(3), &mut outgoing, &events).await {
                     return;
                 }
                 continue;
             }
         }
 
-        // Try to publish our own GATT service and prepare an advertisement.
-        // If either fails (for example BlueZ or CoreBluetooth refuses the
-        // peripheral role), do not stop: keep going in scan-only mode and
-        // connect to the peer.
+        // Publish our own GATT service. If that fails (for example BlueZ or
+        // CoreBluetooth refuses the peripheral role), do not stop: we can
+        // still scan and connect to a device the user picks.
         let (peripheral, mut requests) = Peripheral::new();
         let mut tx_char: Option<PublishedCharacteristic> = None;
         let mut advertising: Option<Advertising> = None;
@@ -209,156 +300,338 @@ async fn run(
             }
         }
 
-        // Advertise and scan until a session ends or fails.
-        let mut rebuild = false;
-        loop {
-            let mut scan_only = tx_char.is_none();
-            let mut note = setup_problem.clone();
+        'idle: loop {
+            // Advertise slowly so others can find us, and so the radio stays
+            // mostly free for headphones and other Bluetooth apps.
+            let mut discoverable = false;
             if let (Some(_), Some(adv)) = (tx_char.as_ref(), advertising.as_ref()) {
                 if !peripheral.is_advertising() {
                     match peripheral.start_advertising(adv.clone()).await {
                         Ok(()) => {}
                         Err(e) => {
-                            scan_only = true;
-                            note = Some(format!(
+                            setup_problem = Some(format!(
                                 "advertising unavailable: {}",
                                 radio_hint(&e.to_string())
                             ));
                         }
                     }
                 }
-                if peripheral.is_advertising() {
-                    scan_only = false;
-                    note = None;
-                }
+                discoverable = peripheral.is_advertising();
             }
-            match note {
-                Some(problem) => {
-                    send_status(&events, format!("{problem} — scanning to connect instead"));
-                }
-                None => send_status(&events, "looking for another Nullwave device..."),
+            match (&setup_problem, discoverable) {
+                (_, true) => send_status(&events, "idle — open DEVICES to find a peer"),
+                (Some(problem), false) => send_status(
+                    &events,
+                    format!("{problem} — you can still find a peer with DEVICES"),
+                ),
+                (None, false) => send_status(&events, "idle — open DEVICES to find a peer"),
             }
 
-            let chooser = PeerChooser {
-                my_id: identity.id,
-                scan_only,
+            // While idle we only wait for commands and for an incoming
+            // request. No scan runs here.
+            let run_scan = tokio::select! {
+                cmd = outgoing.recv() => {
+                    match cmd {
+                        None | Some(Outgoing::Shutdown) => return,
+                        Some(Outgoing::StartScan) => true,
+                        // Nothing to send to, and no request to answer.
+                        Some(_) => false,
+                    }
+                }
+                request = requests.next() => {
+                    match classify_request(request) {
+                        ReqItem::Subscribed if tx_char.is_some() => {
+                            peripheral.stop_advertising();
+                            let tx = tx_char.as_ref().expect("checked above");
+                            if serve_session(tx, &mut requests, &mut outgoing, &events, &identity).await {
+                                return;
+                            }
+                            if drain_outgoing(&mut outgoing) {
+                                return;
+                            }
+                        }
+                        ReqItem::Subscribed => {}
+                        ReqItem::Ignored => {}
+                        ReqItem::StreamEnded => {
+                            send_status(&events, "GATT request stream ended — restarting radio");
+                            continue 'radio;
+                        }
+                    }
+                    false
+                }
             };
-            let scan = bluetooth.request_device_with(options.clone(), &chooser);
-            tokio::pin!(scan);
-            let mut assembler = Assembler::new();
+            if !run_scan {
+                continue 'idle;
+            }
 
-            loop {
-                tokio::select! {
-                    cmd = outgoing.recv() => {
-                        match cmd {
-                            None | Some(Outgoing::Shutdown) => return,
-                            // Not connected yet: drop messages the UI raced to send.
-                            Some(_) => {}
+            match scan_for_devices(
+                &bluetooth,
+                &filter,
+                &mut requests,
+                &mut outgoing,
+                &events,
+                &identity,
+            )
+            .await
+            {
+                ScanOutcome::Done => {}
+                ScanOutcome::Shutdown => return,
+                ScanOutcome::RequestStreamEnded => {
+                    send_status(&events, "GATT request stream ended — restarting radio");
+                    continue 'radio;
+                }
+                ScanOutcome::Incoming => {
+                    if let Some(tx) = tx_char.as_ref() {
+                        peripheral.stop_advertising();
+                        if serve_session(tx, &mut requests, &mut outgoing, &events, &identity).await
+                        {
+                            return;
                         }
                     }
-                    request = requests.next() => {
-                        match request {
-                            Some(Request::Subscribed { characteristic, .. })
-                                if characteristic.as_str() == TX_UUID =>
-                            {
-                                let Some(tx) = tx_char.as_ref() else {
-                                    continue;
-                                };
-                                peripheral.stop_advertising();
-                                assembler.reset();
-                                match server_session(
-                                    tx,
-                                    &mut requests,
-                                    &mut outgoing,
-                                    &events,
-                                    &identity,
-                                    &mut assembler,
-                                )
-                                .await
-                                {
-                                    SessionEnd::Shutdown => return,
-                                    SessionEnd::PeerGone(reason) => {
-                                        send_event(&events, LinkEvent::Disconnected { reason });
-                                        break;
-                                    }
-                                    SessionEnd::Failed(reason) => {
-                                        send_status(&events, format!("link failed: {reason}"));
-                                        break;
-                                    }
-                                }
-                            }
-                            Some(Request::Read(read)) => {
-                                let _ = read.reject(AttError::ReadNotPermitted);
-                            }
-                            Some(Request::Write(write)) => {
-                                // Writes before the peer subscribed to TX are ignored.
-                                write.accept();
-                            }
-                            Some(_) => {}
-                            None => {
-                                send_status(&events, "GATT request stream ended — restarting radio");
-                                rebuild = true;
-                                break;
-                            }
-                        }
-                    }
-                    _ = tokio::time::sleep(Duration::from_secs(20)), if scan_only => {
-                        send_status(&events, "scan-only for a while — retrying the full radio setup");
-                        rebuild = tx_char.is_none();
-                        break;
-                    }
-                    device = &mut scan => {
-                        match device {
-                            Ok(device) => {
-                                peripheral.stop_advertising();
-                                assembler.reset();
-                                match client_session(
-                                    device,
-                                    &mut outgoing,
-                                    &events,
-                                    &identity,
-                                    &mut assembler,
-                                )
-                                .await
-                                {
-                                    SessionEnd::Shutdown => return,
-                                    SessionEnd::PeerGone(reason) => {
-                                        send_event(&events, LinkEvent::Disconnected { reason });
-                                        break;
-                                    }
-                                    SessionEnd::Failed(reason) => {
-                                        send_status(&events, format!("connect failed: {reason}"));
-                                        break;
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                send_status(&events, format!("scan retry: {e}"));
-                                if sleep_or_shutdown(Duration::from_secs(1), &mut outgoing).await {
-                                    return;
-                                }
-                                break;
-                            }
-                        }
+                    if drain_outgoing(&mut outgoing) {
+                        return;
                     }
                 }
-            }
-
-            // Drop stale commands so they are never sent to a new peer.
-            if drain_outgoing(&mut outgoing) {
-                return;
-            }
-            if sleep_or_shutdown(Duration::from_millis(250), &mut outgoing).await {
-                return;
-            }
-            if rebuild {
-                continue 'radio;
+                ScanOutcome::Picked(device) => {
+                    peripheral.stop_advertising();
+                    let mut assembler = Assembler::new();
+                    let end =
+                        client_session(device, &mut outgoing, &events, &identity, &mut assembler)
+                            .await;
+                    match end {
+                        SessionEnd::Shutdown => return,
+                        SessionEnd::Lost(reason) => {
+                            send_event(&events, LinkEvent::Disconnected { reason });
+                        }
+                        SessionEnd::Declined { peer, by_me } => {
+                            send_event(&events, LinkEvent::Declined { peer, by_me });
+                        }
+                        SessionEnd::Ended(reason) | SessionEnd::Failed(reason) => {
+                            send_event(&events, LinkEvent::ConnectFailed { reason });
+                        }
+                    }
+                    if drain_outgoing(&mut outgoing) {
+                        return;
+                    }
+                }
             }
         }
     }
 }
 
-/// The advertising side, after the other device subscribed to our notifications.
+/// Run the advertising side of one incoming request and chat. Returns true
+/// when the user quit.
+async fn serve_session(
+    tx: &PublishedCharacteristic,
+    requests: &mut Requests,
+    outgoing: &mut mpsc::UnboundedReceiver<Outgoing>,
+    events: &mpsc::UnboundedSender<LinkEvent>,
+    identity: &Identity,
+) -> bool {
+    let mut assembler = Assembler::new();
+    let end = server_session(tx, requests, outgoing, events, identity, &mut assembler).await;
+    match end {
+        SessionEnd::Shutdown => true,
+        SessionEnd::Lost(reason) => {
+            send_event(events, LinkEvent::Disconnected { reason });
+            false
+        }
+        SessionEnd::Ended(_) => {
+            send_event(events, LinkEvent::RequestGone);
+            false
+        }
+        SessionEnd::Declined { peer, by_me } => {
+            send_event(events, LinkEvent::Declined { peer, by_me });
+            false
+        }
+        SessionEnd::Failed(reason) => {
+            send_event(events, LinkEvent::RequestGone);
+            send_event(events, LinkEvent::ConnectFailed { reason });
+            false
+        }
+    }
+}
+
+/// One scan window. When the user picks a device, the scan stops and a short
+/// connect request looks for that same device again.
+async fn scan_for_devices(
+    bluetooth: &Bluetooth,
+    filter: &DeviceFilter,
+    requests: &mut Requests,
+    outgoing: &mut mpsc::UnboundedReceiver<Outgoing>,
+    events: &mpsc::UnboundedSender<LinkEvent>,
+    identity: &Identity,
+) -> ScanOutcome {
+    let scan_options = LeScanOptions::new()
+        .filter(filter.clone())
+        .keep_repeated_devices(true);
+    let mut scan = match bluetooth.request_le_scan(scan_options).await {
+        Ok(scan) => scan,
+        Err(e) => {
+            send_event(
+                events,
+                LinkEvent::ScanFailed(format!(
+                    "could not start a scan: {}",
+                    radio_hint(&e.to_string())
+                )),
+            );
+            return ScanOutcome::Done;
+        }
+    };
+    send_event(
+        events,
+        LinkEvent::Devices {
+            devices: Vec::new(),
+            scanning: true,
+        },
+    );
+
+    let mut seen: Vec<DeviceInfo> = Vec::new();
+    let mut chosen: Option<String> = None;
+    let mut shutdown = false;
+    let deadline = tokio::time::sleep(SCAN_WINDOW);
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            _ = &mut deadline => break,
+            cmd = outgoing.recv() => {
+                match cmd {
+                    None | Some(Outgoing::Shutdown) => {
+                        shutdown = true;
+                        break;
+                    }
+                    Some(Outgoing::StopScan) => break,
+                    Some(Outgoing::Connect { id }) => {
+                        chosen = Some(id);
+                        break;
+                    }
+                    Some(_) => {}
+                }
+            }
+            request = requests.next() => {
+                match classify_request(request) {
+                    ReqItem::Subscribed => {
+                        send_event(events, LinkEvent::Devices { devices: seen.clone(), scanning: false });
+                        return ScanOutcome::Incoming;
+                    }
+                    ReqItem::StreamEnded => {
+                        send_event(events, LinkEvent::Devices { devices: seen.clone(), scanning: false });
+                        return ScanOutcome::RequestStreamEnded;
+                    }
+                    ReqItem::Ignored => {}
+                }
+            }
+            sighting = scan.next() => {
+                match sighting {
+                    Some(sighting) => {
+                        if let Some(info) = device_info(&sighting, identity) {
+                            let mut changed = false;
+                            match seen.iter_mut().find(|known| known.id == info.id) {
+                                Some(known) => {
+                                    if known.rssi != info.rssi || known.name != info.name || known.short != info.short {
+                                        *known = info;
+                                        changed = true;
+                                    }
+                                }
+                                None => {
+                                    seen.push(info);
+                                    changed = true;
+                                }
+                            }
+                            if changed {
+                                send_event(
+                                    events,
+                                    LinkEvent::Devices {
+                                        devices: seen.clone(),
+                                        scanning: true,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+    scan.stop();
+    send_event(
+        events,
+        LinkEvent::Devices {
+            devices: seen.clone(),
+            scanning: false,
+        },
+    );
+    if shutdown {
+        return ScanOutcome::Shutdown;
+    }
+    let Some(target_id) = chosen else {
+        return ScanOutcome::Done;
+    };
+
+    // Ask the platform to hand us the device the user picked. The chooser
+    // waits up to one scan window for that device to answer, then gives up.
+    send_status(events, "connecting to the selected device...");
+    let chooser = PickChooser { target_id };
+    let options = RequestDeviceOptions::new().filter(filter.clone());
+    let find = bluetooth.request_device_with(options, &chooser);
+    tokio::pin!(find);
+    let mut shutdown = false;
+    let result = loop {
+        tokio::select! {
+            result = &mut find => break Some(result),
+            cmd = outgoing.recv() => {
+                match cmd {
+                    None | Some(Outgoing::Shutdown) => {
+                        shutdown = true;
+                        break None;
+                    }
+                    Some(_) => {}
+                }
+            }
+            request = requests.next() => {
+                match classify_request(request) {
+                    ReqItem::Subscribed => {
+                        send_event(events, LinkEvent::Devices { devices: seen.clone(), scanning: false });
+                        return ScanOutcome::Incoming;
+                    }
+                    ReqItem::StreamEnded => {
+                        send_event(events, LinkEvent::Devices { devices: seen.clone(), scanning: false });
+                        return ScanOutcome::RequestStreamEnded;
+                    }
+                    ReqItem::Ignored => {}
+                }
+            }
+        }
+    };
+    if shutdown {
+        return ScanOutcome::Shutdown;
+    }
+    match result {
+        Some(Ok(device)) => ScanOutcome::Picked(device),
+        Some(Err(e)) => {
+            send_event(
+                events,
+                LinkEvent::ConnectFailed {
+                    reason: connect_problem(&e),
+                },
+            );
+            ScanOutcome::Done
+        }
+        None => ScanOutcome::Done,
+    }
+}
+
+fn connect_problem(error: &webbluetooth::Error) -> String {
+    let text = error.to_string();
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("not found") || lower.contains("notfound") || lower.contains("canceled") {
+        return "the device did not answer. is Nullwave open on it and in range?".into();
+    }
+    format!("could not connect: {}", radio_hint(&text))
+}
+
+/// The advertising side: wait for a Request, ask the user, then chat.
 async fn server_session(
     tx_char: &PublishedCharacteristic,
     requests: &mut Requests,
@@ -367,34 +640,117 @@ async fn server_session(
     identity: &Identity,
     assembler: &mut Assembler,
 ) -> SessionEnd {
-    // Wait for the peer to say hello.
-    let hello = match timeout(
+    // The connecting side must say who it is and send a public key.
+    let request = match timeout(
         HELLO_TIMEOUT,
-        wait_for_hello(requests, outgoing, events, assembler),
+        wait_for_request(requests, outgoing, events, assembler),
     )
     .await
     {
-        Ok(WaitHello::Hello {
+        Ok(WaitRequest::Request {
             username,
             max_packet,
-        }) => (username, max_packet),
-        Ok(WaitHello::Shutdown) => return SessionEnd::Shutdown,
-        Ok(WaitHello::Closed(reason)) => return SessionEnd::PeerGone(reason),
-        Err(_) => return SessionEnd::Failed("peer did not say hello in time".into()),
+            public_key,
+        }) => (username, max_packet, public_key),
+        Ok(WaitRequest::Shutdown) => return SessionEnd::Shutdown,
+        Ok(WaitRequest::Closed(reason)) => return SessionEnd::Ended(reason),
+        Err(_) => {
+            return SessionEnd::Ended("the other device did not send a request in time".into());
+        }
     };
-    let (peer_name, peer_reported_limit) = hello;
+    let (peer_name, peer_reported_limit, peer_public) = request;
     // The connecting side tells us the ATT payload size. Both directions of a
     // BLE connection share the same MTU, so we use it for notifications too.
     let peer_limit = (peer_reported_limit as usize).clamp(MIN_PACKET, MAX_PACKET);
 
+    let handshake = match Handshake::new() {
+        Ok(handshake) => handshake,
+        Err(e) => return SessionEnd::Failed(e),
+    };
+    let code = crypto::safety_code(
+        &peer_public,
+        &handshake.public_key(),
+        &peer_name,
+        &identity.username,
+    );
+    send_event(
+        events,
+        LinkEvent::Request {
+            peer: peer_name.clone(),
+            code,
+        },
+    );
+
+    let answer = match timeout(ANSWER_TIMEOUT, wait_for_answer(requests, outgoing)).await {
+        Ok(answer) => answer,
+        Err(_) => Answer::Closed("no answer in time".into()),
+    };
     let mut msg_id = 0u8;
-    let hello = hello_payload(&identity.username, peer_limit as u16);
-    if let Err(e) =
-        notify_message(tx_char, Kind::Hello, &mut msg_id, &hello, peer_limit, false).await
-    {
-        return SessionEnd::Failed(format!("sending hello failed: {e}"));
+    match answer {
+        Answer::Accept => {}
+        Answer::Decline => {
+            let payload = decline_payload(&identity.username);
+            let _ = notify_message(
+                tx_char,
+                Kind::Decline,
+                &mut msg_id,
+                &payload,
+                peer_limit,
+                false,
+            )
+            .await;
+            return SessionEnd::Declined {
+                peer: peer_name,
+                by_me: true,
+            };
+        }
+        Answer::Shutdown => return SessionEnd::Shutdown,
+        Answer::Closed(reason) => {
+            if reason == "no answer in time" {
+                let payload = decline_payload(&identity.username);
+                let _ = notify_message(
+                    tx_char,
+                    Kind::Decline,
+                    &mut msg_id,
+                    &payload,
+                    peer_limit,
+                    false,
+                )
+                .await;
+            }
+            return SessionEnd::Ended(reason);
+        }
     }
-    send_event(events, LinkEvent::Connected { peer: peer_name });
+
+    // Send our name and public key, then mix both keys into the chat keys.
+    let accept = handshake_payload(
+        &identity.username,
+        peer_limit as u16,
+        &handshake.public_key(),
+    );
+    if let Err(e) = notify_message(
+        tx_char,
+        Kind::Accept,
+        &mut msg_id,
+        &accept,
+        peer_limit,
+        false,
+    )
+    .await
+    {
+        return SessionEnd::Failed(format!("sending accept failed: {e}"));
+    }
+    let mut session = match handshake.finish(peer_public, &peer_name, &identity.username, false) {
+        Ok(session) => session,
+        Err(e) => return SessionEnd::Failed(e),
+    };
+    send_event(
+        events,
+        LinkEvent::Connected {
+            peer: peer_name,
+            code: session.code().to_string(),
+        },
+    );
 
     let mut last_rx = Instant::now();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -406,24 +762,39 @@ async fn server_session(
                 match cmd {
                     None | Some(Outgoing::Shutdown) => return SessionEnd::Shutdown,
                     Some(Outgoing::Text(text)) => {
-                        let payload = text.into_bytes();
-                        if payload.len() > MAX_MESSAGE_BYTES {
+                        let plain = text.into_bytes();
+                        if plain.len() > MAX_PLAIN_BYTES {
                             send_event(events, LinkEvent::Notice("text is too long to send".into()));
                             continue;
                         }
-                        if let Err(e) = notify_message(tx_char, Kind::Text, &mut msg_id, &payload, peer_limit, true).await {
-                            return SessionEnd::PeerGone(format!("send failed: {e}"));
+                        let sealed = match session.seal(&plain) {
+                            Ok(sealed) => sealed,
+                            Err(e) => {
+                                send_event(events, LinkEvent::Notice(format!("not sent: {e}")));
+                                continue;
+                            }
+                        };
+                        if let Err(e) = notify_message(tx_char, Kind::Text, &mut msg_id, &sealed, peer_limit, true).await {
+                            return SessionEnd::Lost(format!("send failed: {e}"));
                         }
                     }
                     Some(Outgoing::Image(jpeg)) => {
-                        if jpeg.len() > MAX_MESSAGE_BYTES {
+                        if jpeg.len() > MAX_PLAIN_BYTES {
                             send_event(events, LinkEvent::Notice("image is too large to send".into()));
                             continue;
                         }
-                        if let Err(e) = notify_message(tx_char, Kind::Image, &mut msg_id, &jpeg, peer_limit, true).await {
-                            return SessionEnd::PeerGone(format!("send failed: {e}"));
+                        let sealed = match session.seal(&jpeg) {
+                            Ok(sealed) => sealed,
+                            Err(e) => {
+                                send_event(events, LinkEvent::Notice(format!("image not sent: {e}")));
+                                continue;
+                            }
+                        };
+                        if let Err(e) = notify_message(tx_char, Kind::Image, &mut msg_id, &sealed, peer_limit, true).await {
+                            return SessionEnd::Lost(format!("send failed: {e}"));
                         }
                     }
+                    Some(_) => {}
                 }
             }
             request = requests.next() => {
@@ -434,13 +805,12 @@ async fn server_session(
                                 continue;
                             }
                             match assembler.push(&w.value) {
-                                Ok(Some(Message::Text(text))) => {
-                                    send_event(events, LinkEvent::Text { text });
+                                Ok(Some(message)) => {
+                                    if let Some(end) = open_incoming(message, &mut session, events) {
+                                        return end;
+                                    }
                                 }
-                                Ok(Some(Message::Image(jpeg))) => {
-                                    send_event(events, LinkEvent::Image { jpeg });
-                                }
-                                Ok(Some(Message::Ping)) | Ok(Some(Message::Hello { .. })) | Ok(None) => {}
+                                Ok(None) => {}
                                 Err(e) => {
                                     assembler.reset();
                                     send_event(events, LinkEvent::Notice(format!("protocol: {e}")));
@@ -451,48 +821,58 @@ async fn server_session(
                         last_rx = Instant::now();
                     }
                     Some(Request::Unsubscribed { .. }) => {
-                        return SessionEnd::PeerGone("peer disconnected".into());
+                        return SessionEnd::Lost("peer disconnected".into());
                     }
                     Some(Request::Read(read)) => {
                         let _ = read.reject(AttError::ReadNotPermitted);
                     }
                     Some(_) => {}
-                    None => return SessionEnd::PeerGone("link closed".into()),
+                    None => return SessionEnd::Lost("link closed".into()),
                 }
             }
             _ = tick.tick() => {
                 if last_rx.elapsed() > PEER_TIMEOUT {
-                    return SessionEnd::PeerGone("peer stopped answering".into());
+                    return SessionEnd::Lost("peer stopped answering".into());
                 }
             }
         }
     }
 }
 
-async fn wait_for_hello(
+enum WaitRequest {
+    Request {
+        username: String,
+        max_packet: u16,
+        public_key: [u8; PUBLIC_KEY_LEN],
+    },
+    Shutdown,
+    Closed(String),
+}
+
+async fn wait_for_request(
     requests: &mut Requests,
     outgoing: &mut mpsc::UnboundedReceiver<Outgoing>,
     events: &mpsc::UnboundedSender<LinkEvent>,
     assembler: &mut Assembler,
-) -> WaitHello {
+) -> WaitRequest {
     loop {
         tokio::select! {
             cmd = outgoing.recv() => {
                 if matches!(cmd, None | Some(Outgoing::Shutdown)) {
-                    return WaitHello::Shutdown;
+                    return WaitRequest::Shutdown;
                 }
             }
             request = requests.next() => {
                 match request {
                     Some(Request::Write(write)) => {
-                        let mut found: Option<(String, u16)> = None;
+                        let mut found = None;
                         for w in write.writes() {
                             if w.characteristic.as_str() != RX_UUID {
                                 continue;
                             }
                             match assembler.push(&w.value) {
-                                Ok(Some(Message::Hello { username, max_packet })) => {
-                                    found = Some((username, max_packet));
+                                Ok(Some(Message::Request { username, max_packet, public_key })) => {
+                                    found = Some((username, max_packet, public_key));
                                 }
                                 Ok(Some(_)) | Ok(None) => {}
                                 Err(e) => {
@@ -502,25 +882,64 @@ async fn wait_for_hello(
                             }
                         }
                         write.accept();
-                        if let Some((username, max_packet)) = found {
-                            return WaitHello::Hello { username, max_packet };
+                        if let Some((username, max_packet, public_key)) = found {
+                            return WaitRequest::Request { username, max_packet, public_key };
                         }
                     }
                     Some(Request::Unsubscribed { .. }) => {
-                        return WaitHello::Closed("peer disconnected".into());
+                        return WaitRequest::Closed("the other device left".into());
                     }
                     Some(Request::Read(read)) => {
                         let _ = read.reject(AttError::ReadNotPermitted);
                     }
                     Some(_) => {}
-                    None => return WaitHello::Closed("link closed".into()),
+                    None => return WaitRequest::Closed("link closed".into()),
                 }
             }
         }
     }
 }
 
-/// The device that opened the connection.
+enum Answer {
+    Accept,
+    Decline,
+    Shutdown,
+    Closed(String),
+}
+
+/// Wait for the user to click ACCEPT or DECLINE in the window.
+async fn wait_for_answer(
+    requests: &mut Requests,
+    outgoing: &mut mpsc::UnboundedReceiver<Outgoing>,
+) -> Answer {
+    loop {
+        tokio::select! {
+            cmd = outgoing.recv() => {
+                match cmd {
+                    None | Some(Outgoing::Shutdown) => return Answer::Shutdown,
+                    Some(Outgoing::Respond { accept: true }) => return Answer::Accept,
+                    Some(Outgoing::Respond { accept: false }) => return Answer::Decline,
+                    Some(_) => {}
+                }
+            }
+            request = requests.next() => {
+                match request {
+                    Some(Request::Write(write)) => write.accept(),
+                    Some(Request::Unsubscribed { .. }) => {
+                        return Answer::Closed("the other device left".into());
+                    }
+                    Some(Request::Read(read)) => {
+                        let _ = read.reject(AttError::ReadNotPermitted);
+                    }
+                    Some(_) => {}
+                    None => return Answer::Closed("link closed".into()),
+                }
+            }
+        }
+    }
+}
+
+/// The device that opened the connection and sent the chat request.
 async fn client_session(
     device: BluetoothDevice,
     outgoing: &mut mpsc::UnboundedReceiver<Outgoing>,
@@ -561,27 +980,37 @@ async fn client_session(
     tokio::pin!(disconnects);
     let mut next_id = 0u8;
 
-    // Say hello, including the ATT payload size we can write.
-    let hello = hello_payload(&identity.username, limit as u16);
-    if let Err(e) = write_message(&rx, Kind::Hello, &mut next_id, &hello, limit).await {
+    // Send the chat request with our name, write limit and public key.
+    let handshake = match Handshake::new() {
+        Ok(handshake) => handshake,
+        Err(e) => {
+            gatt.disconnect();
+            return SessionEnd::Failed(e);
+        }
+    };
+    let request = handshake_payload(&identity.username, limit as u16, &handshake.public_key());
+    if let Err(e) = write_message(&rx, Kind::Request, &mut next_id, &request, limit).await {
         gatt.disconnect();
-        return SessionEnd::Failed(format!("sending hello failed: {e}"));
+        return SessionEnd::Failed(format!("sending request failed: {e}"));
     }
 
-    // Wait for the peer's hello before calling the session connected.
+    // Wait until the other user accepts or declines in their window.
     let wake = async {
         loop {
             tokio::select! {
                 cmd = outgoing.recv() => {
                     if matches!(cmd, None | Some(Outgoing::Shutdown)) {
-                        return WaitHello::Shutdown;
+                        return Reply::Shutdown;
                     }
                 }
                 value = notifications.next() => {
                     match value {
                         Some(value) => match assembler.push(&value) {
-                            Ok(Some(Message::Hello { username, max_packet })) => {
-                                return WaitHello::Hello { username, max_packet };
+                            Ok(Some(Message::Accept { username, public_key, .. })) => {
+                                return Reply::Accepted { username, public_key };
+                            }
+                            Ok(Some(Message::Decline { username })) => {
+                                return Reply::Declined { username };
                             }
                             Ok(Some(_)) | Ok(None) => {}
                             Err(e) => {
@@ -589,29 +1018,55 @@ async fn client_session(
                                 send_event(events, LinkEvent::Notice(format!("protocol: {e}")));
                             }
                         },
-                        None => return WaitHello::Closed("peer disconnected".into()),
+                        None => return Reply::Closed("peer disconnected".into()),
                     }
                 }
-                _ = disconnects.next() => return WaitHello::Closed("peer disconnected".into()),
+                _ = disconnects.next() => return Reply::Closed("peer disconnected".into()),
             }
         }
     };
-    let peer_name = match timeout(HELLO_TIMEOUT, wake).await {
-        Ok(WaitHello::Hello { username, .. }) => username,
-        Ok(WaitHello::Shutdown) => {
+    let (peer_name, peer_public) = match timeout(REPLY_TIMEOUT, wake).await {
+        Ok(Reply::Accepted {
+            username,
+            public_key,
+        }) => (username, public_key),
+        Ok(Reply::Declined { username }) => {
+            gatt.disconnect();
+            return SessionEnd::Declined {
+                peer: username,
+                by_me: false,
+            };
+        }
+        Ok(Reply::Shutdown) => {
             gatt.disconnect();
             return SessionEnd::Shutdown;
         }
-        Ok(WaitHello::Closed(reason)) => {
+        Ok(Reply::Closed(reason)) => {
             gatt.disconnect();
             return SessionEnd::Failed(reason);
         }
         Err(_) => {
             gatt.disconnect();
-            return SessionEnd::Failed("peer did not say hello in time".into());
+            return SessionEnd::Failed(
+                "the other device did not answer. is someone there to accept?".into(),
+            );
         }
     };
-    send_event(events, LinkEvent::Connected { peer: peer_name });
+
+    let mut session = match handshake.finish(peer_public, &identity.username, &peer_name, true) {
+        Ok(session) => session,
+        Err(e) => {
+            gatt.disconnect();
+            return SessionEnd::Failed(e);
+        }
+    };
+    send_event(
+        events,
+        LinkEvent::Connected {
+            peer: peer_name,
+            code: session.code().to_string(),
+        },
+    );
 
     let mut last_tx = Instant::now();
     let mut tick = tokio::time::interval(HEARTBEAT);
@@ -626,40 +1081,55 @@ async fn client_session(
                         return SessionEnd::Shutdown;
                     }
                     Some(Outgoing::Text(text)) => {
-                        let payload = text.into_bytes();
-                        if payload.len() > MAX_MESSAGE_BYTES {
+                        let plain = text.into_bytes();
+                        if plain.len() > MAX_PLAIN_BYTES {
                             send_event(events, LinkEvent::Notice("text is too long to send".into()));
                             continue;
                         }
-                        if let Err(e) = write_message(&rx, Kind::Text, &mut next_id, &payload, limit).await {
+                        let sealed = match session.seal(&plain) {
+                            Ok(sealed) => sealed,
+                            Err(e) => {
+                                send_event(events, LinkEvent::Notice(format!("not sent: {e}")));
+                                continue;
+                            }
+                        };
+                        if let Err(e) = write_message(&rx, Kind::Text, &mut next_id, &sealed, limit).await {
                             gatt.disconnect();
-                            return SessionEnd::PeerGone(format!("send failed: {e}"));
+                            return SessionEnd::Lost(format!("send failed: {e}"));
                         }
                         last_tx = Instant::now();
                     }
                     Some(Outgoing::Image(jpeg)) => {
-                        if jpeg.len() > MAX_MESSAGE_BYTES {
+                        if jpeg.len() > MAX_PLAIN_BYTES {
                             send_event(events, LinkEvent::Notice("image is too large to send".into()));
                             continue;
                         }
-                        if let Err(e) = write_message(&rx, Kind::Image, &mut next_id, &jpeg, limit).await {
+                        let sealed = match session.seal(&jpeg) {
+                            Ok(sealed) => sealed,
+                            Err(e) => {
+                                send_event(events, LinkEvent::Notice(format!("image not sent: {e}")));
+                                continue;
+                            }
+                        };
+                        if let Err(e) = write_message(&rx, Kind::Image, &mut next_id, &sealed, limit).await {
                             gatt.disconnect();
-                            return SessionEnd::PeerGone(format!("send failed: {e}"));
+                            return SessionEnd::Lost(format!("send failed: {e}"));
                         }
                         last_tx = Instant::now();
                     }
+                    Some(_) => {}
                 }
             }
             value = notifications.next() => {
                 match value {
                     Some(value) => match assembler.push(&value) {
-                        Ok(Some(Message::Text(text))) => {
-                            send_event(events, LinkEvent::Text { text });
+                        Ok(Some(message)) => {
+                            if let Some(end) = open_incoming(message, &mut session, events) {
+                                gatt.disconnect();
+                                return end;
+                            }
                         }
-                        Ok(Some(Message::Image(jpeg))) => {
-                            send_event(events, LinkEvent::Image { jpeg });
-                        }
-                        Ok(Some(Message::Hello { .. })) | Ok(Some(Message::Ping)) | Ok(None) => {}
+                        Ok(None) => {}
                         Err(e) => {
                             assembler.reset();
                             send_event(events, LinkEvent::Notice(format!("protocol: {e}")));
@@ -667,25 +1137,72 @@ async fn client_session(
                     },
                     None => {
                         gatt.disconnect();
-                        return SessionEnd::PeerGone("peer disconnected".into());
+                        return SessionEnd::Lost("peer disconnected".into());
                     }
                 }
             }
             _ = disconnects.next() => {
                 gatt.disconnect();
-                return SessionEnd::PeerGone("peer disconnected".into());
+                return SessionEnd::Lost("peer disconnected".into());
             }
             _ = tick.tick() => {
                 if last_tx.elapsed() >= HEARTBEAT {
                     // A tiny keepalive lets the other side notice a dead link.
                     if let Err(e) = write_message(&rx, Kind::Ping, &mut next_id, &[], limit).await {
                         gatt.disconnect();
-                        return SessionEnd::PeerGone(format!("heartbeat failed: {e}"));
+                        return SessionEnd::Lost(format!("heartbeat failed: {e}"));
                     }
                     last_tx = Instant::now();
                 }
             }
         }
+    }
+}
+
+enum Reply {
+    Accepted {
+        username: String,
+        public_key: [u8; PUBLIC_KEY_LEN],
+    },
+    Declined {
+        username: String,
+    },
+    Shutdown,
+    Closed(String),
+}
+
+/// Open one incoming encrypted message. Returns `Some(end)` when the chat must
+/// stop because the message did not pass the security check.
+fn open_incoming(
+    message: Message,
+    session: &mut Session,
+    events: &mpsc::UnboundedSender<LinkEvent>,
+) -> Option<SessionEnd> {
+    match message {
+        Message::Text(sealed) => match session.open(&sealed) {
+            Ok(plain) => match String::from_utf8(plain) {
+                Ok(text) => {
+                    send_event(events, LinkEvent::Text { text });
+                    None
+                }
+                Err(_) => Some(SessionEnd::Lost(
+                    "a message failed the security check".into(),
+                )),
+            },
+            Err(e) => Some(SessionEnd::Lost(e)),
+        },
+        Message::Image(sealed) => match session.open(&sealed) {
+            Ok(jpeg) => {
+                send_event(events, LinkEvent::Image { jpeg });
+                None
+            }
+            Err(e) => Some(SessionEnd::Lost(e)),
+        },
+        // Pings, late handshake messages and anything else carry no chat data.
+        Message::Ping
+        | Message::Request { .. }
+        | Message::Accept { .. }
+        | Message::Decline { .. } => None,
     }
 }
 
@@ -724,24 +1241,36 @@ async fn notify_message(
     Ok(())
 }
 
-/// Sleep, but wake up at once when the user quits. Returns `true` on shutdown.
-async fn sleep_or_shutdown(
+/// Wait while the radio is not ready yet. A scan request gets a short note so
+/// the device list does not spin; other commands are ignored. Returns `true`
+/// on shutdown.
+async fn wait_or_note_scan(
     duration: Duration,
     outgoing: &mut mpsc::UnboundedReceiver<Outgoing>,
+    events: &mpsc::UnboundedSender<LinkEvent>,
 ) -> bool {
     let deadline = tokio::time::Instant::now() + duration;
     loop {
         tokio::select! {
             _ = tokio::time::sleep_until(deadline) => return false,
             cmd = outgoing.recv() => {
-                if matches!(cmd, None | Some(Outgoing::Shutdown)) {
-                    return true;
+                match cmd {
+                    None | Some(Outgoing::Shutdown) => return true,
+                    Some(Outgoing::StartScan) => send_event(
+                        events,
+                        LinkEvent::ScanFailed(
+                            "Bluetooth is not ready yet. check INFO or run nullwave --check, then scan again."
+                                .into(),
+                        ),
+                    ),
+                    Some(_) => {}
                 }
             }
         }
     }
 }
 
+/// Drop stale commands from an ended chat so they never reach the next one.
 fn drain_outgoing(outgoing: &mut mpsc::UnboundedReceiver<Outgoing>) -> bool {
     let mut shutdown = false;
     while let Ok(cmd) = outgoing.try_recv() {

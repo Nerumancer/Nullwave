@@ -27,13 +27,6 @@ window,
   border-radius: 4px;
 }
 
-.tag {
-  color: #587c60;
-  font-size: 11px;
-  font-weight: 700;
-  margin-left: 4px;
-}
-
 .host {
   color: #7dd7ff;
   font-size: 12px;
@@ -50,12 +43,6 @@ window,
 
 .host.bad {
   color: #ff7373;
-}
-
-.star {
-  color: #5ff087;
-  font-size: 15px;
-  margin-left: 6px;
 }
 
 button.chip {
@@ -110,12 +97,6 @@ button.chip:active {
 
 .status-word.bad {
   color: #ff7373;
-}
-
-.cursor {
-  color: #5ff087;
-  font-size: 12px;
-  margin-left: 6px;
 }
 
 .chat-name {
@@ -180,14 +161,6 @@ button.chip:active {
   border: 1px solid #24482e;
   border-radius: 4px;
   padding: 3px;
-}
-
-.composer-label {
-  color: #587c60;
-  font-size: 11px;
-  font-weight: 700;
-  margin-left: 16px;
-  margin-right: 16px;
 }
 
 .entry-box {
@@ -265,6 +238,43 @@ button.send:active {
   color: #587c60;
   font-size: 11px;
   padding: 6px 14px 10px 14px;
+}
+
+button.chip.device {
+  padding: 7px 10px;
+}
+
+.device-name {
+  color: #dcffe1;
+  font-family: monospace;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.device-detail {
+  color: #587c60;
+  font-family: monospace;
+  font-size: 11px;
+}
+
+button.accept {
+  background-color: #5ff087;
+  border-color: #5ff087;
+  color: #03150a;
+  font-weight: 800;
+}
+
+button.accept:hover {
+  background-color: #8bffb0;
+  border-color: #8bffb0;
+  color: #03150a;
+}
+
+.code {
+  color: #5ff087;
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: 2px;
 }
 
 .overlay {

@@ -9,9 +9,13 @@
 //! +------+--------+---------+---------+---------+
 //! ```
 //!
-//! A message (text, image, hello) is split into `total` packets with the same
-//! `msg_id`. The receiver joins them in order. A BLE notification or write is
-//! never larger than the negotiated ATT payload.
+//! A message (text, image, request, accept) is split into `total` packets with
+//! the same `msg_id`. The receiver joins them in order. A BLE notification or
+//! write is never larger than the negotiated ATT payload.
+//!
+//! A chat opens with a plain `Request` and `Accept` that carry the two public
+//! keys. After that every text and image is an encrypted blob (see
+//! [`crate::crypto`]); this module only frames the bytes.
 
 /// Custom 128-bit identifiers for the Nullwave GATT service.
 pub const SERVICE_UUID: &str = "b1e5e4d2-7c3a-4f6b-9d21-5a8c3e0f4b10";
@@ -20,9 +24,9 @@ pub const RX_UUID: &str = "b1e5e4d2-7c3a-4f6b-9d21-5a8c3e0f4b11";
 /// Notified by the advertising side (peripheral -> central).
 pub const TX_UUID: &str = "b1e5e4d2-7c3a-4f6b-9d21-5a8c3e0f4b12";
 
-/// `nw-` + 16 hex digits in the BLE advertisement name.
+/// `nw-` + short id + `-` + name in the BLE advertisement name.
 pub const ADV_PREFIX: &str = "nw-";
-pub const ADV_ID_HEX: usize = 16;
+pub const ADV_SHORT_HEX: usize = 8;
 
 pub const HEADER_LEN: usize = 6;
 /// Smallest usable ATT payload (default MTU 23 minus the 3 byte ATT header).
@@ -30,24 +34,31 @@ pub const MIN_PACKET: usize = 20;
 pub const MAX_PACKET: usize = 517;
 /// Cap on one reassembled message. Keeps a bad peer from using all memory.
 pub const MAX_MESSAGE_BYTES: usize = 32 * 1024;
+/// Most plaintext bytes that fit after sealing (tag bytes are added).
+pub const MAX_PLAIN_BYTES: usize = MAX_MESSAGE_BYTES - 16;
 pub const MAX_NAME_CHARS: usize = 24;
+pub const PUBLIC_KEY_LEN: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Kind {
-    Hello = 1,
-    Text = 2,
-    Image = 3,
-    Ping = 4,
+    Request = 1,
+    Accept = 2,
+    Decline = 3,
+    Text = 4,
+    Image = 5,
+    Ping = 6,
 }
 
 impl Kind {
     fn from_u8(value: u8) -> Option<Self> {
         match value {
-            1 => Some(Self::Hello),
-            2 => Some(Self::Text),
-            3 => Some(Self::Image),
-            4 => Some(Self::Ping),
+            1 => Some(Self::Request),
+            2 => Some(Self::Accept),
+            3 => Some(Self::Decline),
+            4 => Some(Self::Text),
+            5 => Some(Self::Image),
+            6 => Some(Self::Ping),
             _ => None,
         }
     }
@@ -55,13 +66,26 @@ impl Kind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
-    Hello {
+    /// "I would like to chat": the requester's name, its public key and the
+    /// largest packet it can write.
+    Request {
         username: String,
         max_packet: u16,
+        public_key: [u8; PUBLIC_KEY_LEN],
     },
-    Text(String),
+    /// "Yes, let's chat": the acceptor's name and public key.
+    Accept {
+        username: String,
+        max_packet: u16,
+        public_key: [u8; PUBLIC_KEY_LEN],
+    },
+    /// "No": the acceptor's name.
+    Decline { username: String },
+    /// Sealed text (ciphertext and tag). Open it with the session keys.
+    Text(Vec<u8>),
+    /// Sealed JPEG bytes. Open it with the session keys.
     Image(Vec<u8>),
-    /// Keepalive. Carries no user data.
+    /// Keepalive. Carries no user data and stays unencrypted.
     Ping,
 }
 
@@ -140,13 +164,23 @@ pub fn fragment(kind: Kind, msg_id: u8, payload: &[u8], max_packet: usize) -> Ve
     out
 }
 
-/// Payload of a Hello message: `[max_packet u16][username utf-8]`.
-pub fn hello_payload(username: &str, max_packet: u16) -> Vec<u8> {
+/// Payload of a Request or Accept: `[max_packet u16][public key 32][name utf-8]`.
+pub fn handshake_payload(
+    username: &str,
+    max_packet: u16,
+    public_key: &[u8; PUBLIC_KEY_LEN],
+) -> Vec<u8> {
     let name = sanitize_username(username);
-    let mut payload = Vec::with_capacity(2 + name.len());
+    let mut payload = Vec::with_capacity(2 + PUBLIC_KEY_LEN + name.len());
     payload.extend_from_slice(&max_packet.to_le_bytes());
+    payload.extend_from_slice(public_key);
     payload.extend_from_slice(name.as_bytes());
     payload
+}
+
+/// Payload of a Decline: just the acceptor's name.
+pub fn decline_payload(username: &str) -> Vec<u8> {
+    sanitize_username(username).into_bytes()
 }
 
 /// Keep names short and free of control characters.
@@ -164,23 +198,48 @@ pub fn sanitize_username(name: &str) -> String {
     }
 }
 
+fn decode_handshake(data: &[u8]) -> Result<(u16, [u8; PUBLIC_KEY_LEN], String), String> {
+    if data.len() < 2 + PUBLIC_KEY_LEN {
+        return Err("handshake message is too short".into());
+    }
+    let max_packet = u16::from_le_bytes([data[0], data[1]]);
+    let mut public_key = [0u8; PUBLIC_KEY_LEN];
+    public_key.copy_from_slice(&data[2..2 + PUBLIC_KEY_LEN]);
+    let raw_name = String::from_utf8_lossy(&data[2 + PUBLIC_KEY_LEN..]);
+    Ok((max_packet, public_key, sanitize_username(&raw_name)))
+}
+
 fn decode_message(kind: Kind, data: &[u8]) -> Result<Message, String> {
     match kind {
         Kind::Ping => Ok(Message::Ping),
-        Kind::Hello => {
-            if data.len() < 2 {
-                return Err("hello message is too short".into());
-            }
-            let max_packet = u16::from_le_bytes([data[0], data[1]]);
-            let raw_name = String::from_utf8_lossy(&data[2..]);
-            Ok(Message::Hello {
-                username: sanitize_username(&raw_name),
+        Kind::Request => {
+            let (max_packet, public_key, username) = decode_handshake(data)?;
+            Ok(Message::Request {
+                username,
                 max_packet,
+                public_key,
             })
         }
-        Kind::Text => String::from_utf8(data.to_vec())
-            .map(Message::Text)
-            .map_err(|_| "text message is not valid UTF-8".to_string()),
+        Kind::Accept => {
+            let (max_packet, public_key, username) = decode_handshake(data)?;
+            Ok(Message::Accept {
+                username,
+                max_packet,
+                public_key,
+            })
+        }
+        Kind::Decline => Ok(Message::Decline {
+            username: sanitize_username(&String::from_utf8_lossy(data)),
+        }),
+        Kind::Text => {
+            if data.is_empty() {
+                return Err("text message is empty".into());
+            }
+            if data.len() > MAX_MESSAGE_BYTES {
+                return Err("text message is too large".into());
+            }
+            Ok(Message::Text(data.to_vec()))
+        }
         Kind::Image => {
             if data.is_empty() {
                 return Err("image message is empty".into());
@@ -282,6 +341,22 @@ impl Assembler {
 mod tests {
     use super::*;
 
+    fn feed(
+        assembler: &mut Assembler,
+        kind: Kind,
+        id: u8,
+        payload: &[u8],
+        max_packet: usize,
+    ) -> Option<Message> {
+        let mut got = None;
+        for packet in fragment(kind, id, payload, max_packet) {
+            if let Some(message) = assembler.push(&packet).unwrap() {
+                got = Some(message);
+            }
+        }
+        got
+    }
+
     #[test]
     fn fragments_fit_the_budget() {
         for max_packet in [MIN_PACKET, 23, 64, 182, MAX_PACKET] {
@@ -293,47 +368,50 @@ mod tests {
     }
 
     #[test]
-    fn round_trip_hello_text_and_image() {
+    fn round_trip_handshake_text_and_image() {
+        let key = [9u8; PUBLIC_KEY_LEN];
         for max_packet in [MIN_PACKET, 182] {
             let mut assembler = Assembler::new();
 
-            let hello = hello_payload("alice", 185);
-            let mut got = None;
-            for packet in fragment(Kind::Hello, 0, &hello, max_packet) {
-                if let Some(message) = assembler.push(&packet).unwrap() {
-                    got = Some(message);
-                }
-            }
+            let request = handshake_payload("alice", 185, &key);
             assert_eq!(
-                got,
-                Some(Message::Hello {
+                feed(&mut assembler, Kind::Request, 0, &request, max_packet),
+                Some(Message::Request {
                     username: "alice".into(),
-                    max_packet: 185
+                    max_packet: 185,
+                    public_key: key
                 })
             );
 
-            let text = "hello from the other side — こんにちは".as_bytes();
-            let mut got = None;
-            for packet in fragment(Kind::Text, 1, text, max_packet) {
-                if let Some(message) = assembler.push(&packet).unwrap() {
-                    got = Some(message);
-                }
-            }
+            let accept = handshake_payload("bob", 185, &key);
             assert_eq!(
-                got,
-                Some(Message::Text(
-                    "hello from the other side — こんにちは".into()
-                ))
+                feed(&mut assembler, Kind::Accept, 1, &accept, max_packet),
+                Some(Message::Accept {
+                    username: "bob".into(),
+                    max_packet: 185,
+                    public_key: key
+                })
+            );
+
+            let decline = decline_payload("bob");
+            assert_eq!(
+                feed(&mut assembler, Kind::Decline, 2, &decline, max_packet),
+                Some(Message::Decline {
+                    username: "bob".into()
+                })
+            );
+
+            let text = "sealed bytes — こんにちは".as_bytes();
+            assert_eq!(
+                feed(&mut assembler, Kind::Text, 3, text, max_packet),
+                Some(Message::Text(text.to_vec()))
             );
 
             let image = vec![0xff, 0xd8, 1, 2, 3, 4, 5, 6, 7, 8, 9];
-            let mut got = None;
-            for packet in fragment(Kind::Image, 2, &image, max_packet) {
-                if let Some(message) = assembler.push(&packet).unwrap() {
-                    got = Some(message);
-                }
-            }
-            assert_eq!(got, Some(Message::Image(image)));
+            assert_eq!(
+                feed(&mut assembler, Kind::Image, 4, &image, max_packet),
+                Some(Message::Image(image))
+            );
         }
     }
 
@@ -343,6 +421,13 @@ mod tests {
         assert_eq!(packets.len(), 1);
         let mut assembler = Assembler::new();
         assert_eq!(assembler.push(&packets[0]).unwrap(), Some(Message::Ping));
+    }
+
+    #[test]
+    fn short_handshake_is_rejected() {
+        let mut assembler = Assembler::new();
+        let short = fragment(Kind::Request, 1, &[0u8; 10], MIN_PACKET);
+        assert!(assembler.push(&short[0]).is_err());
     }
 
     #[test]
@@ -360,7 +445,7 @@ mod tests {
         let mut assembler = Assembler::new();
         assert!(assembler.push(&[]).is_err());
         assert!(assembler.push(&[99, 0, 0, 0, 1, 0]).is_err());
-        assert!(assembler.push(&[2, 0, 1, 0, 1, 0, b'x']).is_err());
+        assert!(assembler.push(&[4, 0, 1, 0, 1, 0, b'x']).is_err());
     }
 
     #[test]
@@ -371,7 +456,7 @@ mod tests {
         assert_eq!(assembler.push(&old[0]).unwrap(), None);
         assert_eq!(
             assembler.push(&new[0]).unwrap(),
-            Some(Message::Text("fresh".into()))
+            Some(Message::Text(b"fresh".to_vec()))
         );
     }
 }

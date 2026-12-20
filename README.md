@@ -5,8 +5,10 @@ Nullwave is a small standalone **desktop app** for Linux. It links two devices
 directly over Bluetooth Low Energy. It opens its own native window (GTK 4) with
 a chat layout and a dark terminal-style look: a top bar, a status line, a
 message log, a message box and buttons. It is one small Rust program with no
-terminal, no browser, no web view, no server and no account. Both devices do
-the same thing, and either side can send at any time.
+terminal, no browser, no web view, no server and no account. You open the
+device list, pick the other device, and the other user accepts the request in
+their window. Each chat is encrypted end to end. Both sides can send at any
+time.
 
 **Primary target: Fedora Linux** (latest release; GNOME or Niri with DMS). It
 needs the GTK 4.12 or newer runtime, which Fedora Workstation already has.
@@ -26,10 +28,23 @@ yet). See [macOS port (in progress)](#macos-port-in-progress).
   `nullwave` command.
 - **Name from the device.** Your login user name (`USER`) is your display name.
   There is no sign-up and no profile.
-- **Equal peers.** Each device advertises itself and scans for the other at the
-  same time. A random node id from the advertisement breaks the tie: the device
-  with the larger id opens the connection, the other one accepts it. You never
-  pick "host" or "join". Both sides can type and send images at any time.
+- **Pick the device, accept the request.** Nullwave does not connect to the
+  first device it hears. Click `[ DEVICES ]` to scan for up to 8 seconds and
+  pick a device from the list. The other device shows a chat request in its
+  window: nothing is shared until that user clicks `[ ACCEPT ]`. `[ DECLINE ]`
+  closes the request. Both sides can type and send images once the chat is
+  open.
+- **Encrypted chats.** Each chat gets fresh keys on both devices (X25519 key
+  exchange, HKDF-SHA256) and every text and image is sealed with
+  ChaCha20-Poly1305 before it goes on the radio. Both windows show the same
+  6-digit check code; compare it with the other person to rule out a
+  man-in-the-middle. The keys live only in memory and are gone when the chat
+  ends.
+- **Quiet radio.** Nullwave scans only while the `DEVICES` panel is open,
+  advertises slowly (about once a second) so others can find it, and sends a
+  small keepalive every 10 seconds during a chat. It does not keep the radio
+  busy between these moments, so headphones and other Bluetooth apps keep
+  working.
 - **Text and images.** Text is sent as UTF-8. Pick a PNG or JPEG picture with
   the `[ IMG ]` button or drag and drop a file onto the window. An image is
   shrunk to at most 112 px on its long edge and re-encoded as low-quality JPEG
@@ -39,17 +54,19 @@ yet). See [macOS port (in progress)](#macos-port-in-progress).
   wide for a 112 px image; smaller pictures scale up to 96 px wide, capped at
   240 px). The original file stays on the sending device.
 - **Messaging-app layout with a terminal look.** Dark background, monospace
-  text and green highlights. The top bar holds the logo, `NULLWAVE`,
-  `P2P MESSENGER`, your radio address `nw-…`, the link state, and the
-  `[ INFO ]` and `[ HELP ]` buttons. Below it is a status line (`SEARCHING`,
-  `SCAN ONLY`, `READY` or `RADIO ERROR`) and the chat name (`NEW CHAT` or the
-  peer's user name). The chat log has `YOU`, peer, `SYS` and `ERROR` rows with
-  times, selectable text and inline image thumbnails. At the bottom is a
-  message row with a `>` prompt, a text box and the `SEND` button, then the
-  `[ IMG ]` and `[ CLEAR ]` buttons. `INFO`, `HELP` and the clear-chat question
-  open in a centered panel on a dimmed window. Close a panel with its `[ X ]`
-  button, with `Esc`, or by clicking outside it. There are no slash commands
-  to learn.
+  text and green highlights. The top bar holds the logo, `NULLWAVE`, your
+  advertisement name `nw-…` with the link state, and the `[ DEVICES ]`,
+  `[ INFO ]` and `[ HELP ]` buttons. Below it is a status line (`IDLE`,
+  `SCANNING`, `WAITING`, `REQUEST`, `READY`, `STARTING` or `RADIO ERROR`) and
+  the chat name (`NEW CHAT` or the peer's user name with `ENCRYPTED`). The
+  chat log has `YOU`, peer, `SYS` and `ERROR` rows with times, selectable text
+  and inline image thumbnails. Below it are the message row (`>` prompt, text
+  box and `SEND` button) and the `[ IMG ]` and `[ CLEAR ]` buttons.
+  `DEVICES`, a chat request, `INFO`, `HELP` and the clear-chat question open
+  in a centered panel on a dimmed window. Close a normal panel with its
+  `[ X ]` button, with `Esc`, or by clicking outside it. A chat request has no
+  close button: the user must click `[ ACCEPT ]` or `[ DECLINE ]`. There are
+  no slash commands to learn.
 - **No image generation.** Nullwave only sends the picture you choose. It never
   creates, downloads or edits pictures.
 
@@ -156,10 +173,10 @@ command. It has not been run on a Mac yet. `install.sh` stops on macOS.
   behind Linux-only checks. On macOS, `nullwave --check` prints basic
   platform, display and GTK facts, and `--install-desktop` /
   `--uninstall-desktop` explain that they are Linux-only (exit status 1).
-- The radio layer is unchanged: the `webbluetooth` crate talks to Apple's
-  CoreBluetooth on macOS instead of BlueZ. The crate supports macOS on both
-  Apple Silicon and Intel, for scanning and connecting, and for advertising
-  with a GATT server.
+- The radio layer shares one code path: the `webbluetooth` crate talks to
+  Apple's CoreBluetooth on macOS instead of BlueZ. The crate supports macOS on
+  both Apple Silicon and Intel, for scanning and connecting, and for
+  advertising with a GATT server.
 - The `.app` bundle pieces are in place: `macos-app.sh` builds the release
   binary, wraps it in `dist/Nullwave.app` with `Contents/Info.plist` (from
   `macos/Info.plist.in`: bundle id, version and
@@ -167,9 +184,10 @@ command. It has not been run on a Mac yet. `install.sh` stops on macOS.
   `assets/icon-1024.png` with `sips` and `iconutil`, and signs the bundle ad
   hoc for this Mac. `install.sh` and `--install-desktop` stay Linux-only.
 - What was checked on the Linux build machine: the macOS branches of `ble.rs`,
-  `desktop.rs` and `doctor.rs` type-check for `aarch64-apple-darwin` and
-  `x86_64-apple-darwin` (the radio files use the real `webbluetooth` Apple
-  backend; GTK is stubbed for `doctor.rs`), and all 38 Linux tests pass.
+  `crypto.rs`, `desktop.rs` and `doctor.rs` type-check for
+  `aarch64-apple-darwin` and `x86_64-apple-darwin` (the radio and crypto files
+  use the real crates, including the `webbluetooth` Apple backend; GTK is
+  stubbed for `doctor.rs`), and all 52 Linux tests pass.
   `macos-app.sh` was run with stand-ins for the macOS tools, and its
   `Info.plist` template was parsed as a plist. Nothing was linked, built with
   real GTK or run on macOS yet.
@@ -184,10 +202,11 @@ command. It has not been run on a Mac yet. `install.sh` stops on macOS.
   binary, the permission prompt belongs to the program that starts it
   (Terminal, iTerm, an IDE), so that program also needs Bluetooth access.
 - Apple's advertisement holds only the device name and service UUIDs, in a
-  28-byte budget. The Nullwave name is 19 bytes (`nw-` plus 16 hex digits) and
-  the service UUID is 16 bytes, so the UUID can move to the overflow area.
-  Apple devices that ask for the UUID still see it; other scanners may miss
-  it. Discovery must be tested between a Mac and a Linux device.
+  28-byte budget. The Nullwave name is up to 22 bytes (`nw-`, 8 hex digits,
+  `-` and up to 10 name characters) and the service UUID is 16 bytes, so the
+  UUID can move to the overflow area. Apple devices that ask for the UUID
+  still see it; other scanners may miss it. Discovery must be tested between a
+  Mac and a Linux device.
 - Apple has no advertising interval setting. Nullwave's interval preference is
   ignored on macOS, and the radio advertises quickly while the app is in the
   foreground. Keep Nullwave in the foreground during a link.
@@ -251,9 +270,10 @@ at run time.
    expect Command-Q). Check that the Bluetooth permission prompt shows the
    usage text from `Info.plist`.
 4. **Check Bluetooth on real Macs**: does the radio start after permission is
-   allowed? Test Mac ↔ Linux and Mac ↔ Mac, on Apple Silicon and Intel: text,
-   images, reconnect, and the scan-only fallback. Also check whether the Linux
-   side can find the Mac (28-byte advertisement limit above).
+   allowed? Test Mac ↔ Linux and Mac ↔ Mac, on Apple Silicon and Intel: the
+   device list, an accepted request, a declined request, text, images, the
+   check code and the next chat. Also check whether the Linux side can find
+   the Mac (28-byte advertisement limit above).
 5. **Decide on distribution.** The bundle from the script is signed ad hoc and
    works on this Mac only. To give a build to other people, you need Developer
    ID code signing and notarization with the paid Apple Developer Program. A
@@ -308,9 +328,9 @@ settings:
 - **Clean exit.** When Nullwave quits or is killed, closing the D-Bus
   connection makes BlueZ remove its advertisement and GATT service.
 - **Fallback instead of failing.** If BlueZ refuses the advertising or GATT
-  server role, Nullwave keeps going in scan-only mode. The status line shows
-  `SCAN ONLY` and `[ INFO ]` → `RADIO` shows the reason. It still connects to
-  the other device, which advertises normally.
+  server role, Nullwave keeps working: the status message says why advertising
+  is off and `[ INFO ]` → `RADIO` shows the reason. This device can still open
+  `[ DEVICES ]`, pick the other device and start an encrypted chat.
 
 ### Fedora notes
 - **Bluetooth is off or blocked**: turn it on in GNOME Settings or the DMS
@@ -340,75 +360,115 @@ nullwave
 If you built it by hand (see [Development](#development)), run
 `./target/release/nullwave` instead.
 
-Wait a few seconds. When the two devices find each other, the status line
-changes to `READY`, the chat name shows the other device's user name, and a
-`SYS link up with <name>` row appears. A small error row appears right away
-when the radio cannot start (for example when Bluetooth is off), so the window
-never stays silent about it.
+Start Nullwave on both devices. Each window starts in `IDLE`: Nullwave
+advertises slowly so the other device can find it, and it does not scan.
+
+1. On one device, click `[ DEVICES ]`. Nullwave scans for up to 8 seconds and
+   lists every Nullwave device it hears, with its name, short id and signal
+   strength. Click `[ SCAN ]` to scan again.
+2. Click a device in the list. The status line shows `WAITING` and the other
+   device shows a `CHAT REQUEST` panel with your name and a 6-digit check
+   code.
+3. On the other device, compare the code with the other screen and click
+   `[ ACCEPT ]` (or `[ DECLINE ]`). The request panel has no close button and
+   `Esc` does nothing there: the user must choose. If nobody answers, the
+   request ends after 60 seconds.
+4. When both sides accept, the status line changes to `READY`, the chat name
+   shows `<NAME> · ENCRYPTED`, and a `SYS encrypted chat with <name> · check
+   code 123 456` row appears. If the codes match on both screens, the chat is
+   private end to end.
+
+A small error row appears right away when the radio cannot start (for example
+when Bluetooth is off), so the window never stays silent about it.
 
 The window works like a small chat app:
 
-- **Top bar**: the wave logo, `NULLWAVE`, your radio address (`nw-...`), the
-  link state (`LINKED`, `SCANNING`, `SCAN ONLY` or `RADIO ERROR`), the
-  `[ INFO ]` and `[ HELP ]` buttons, and a green star.
-- **Status line**: `STATUS` (`SEARCHING`, `SCAN ONLY`, `READY` or
-  `RADIO ERROR`) and the chat name (`NEW CHAT` or the peer's user name).
+- **Top bar**: the wave logo, `NULLWAVE`, your advertisement name (`nw-...`)
+  with the link state (`IDLE`, `SCANNING`, `WAITING`, `REQUEST`, `LINKED`,
+  `STARTING` or `RADIO ERROR`), and the `[ DEVICES ]`, `[ INFO ]` and
+  `[ HELP ]` buttons.
+- **Status line**: `STATUS` with the state word, and the chat name (`NEW CHAT`
+  or the peer's user name with `ENCRYPTED`).
 - **Chat log**: your messages under `YOU`, the other device's messages under
   its user name, and system or error notes under `SYS` or `ERROR`. Text has a
   time under it and can be selected with the mouse. Images show as a picture
-  with a caption line like `[IMAGE 112×83 PX · 3.1 KB] · 09:41`.
+  with a caption line like `[IMAGE 112×83 PX · 3.1 KB] · 09:41`. While the log
+  is empty, a hint line tells you what to do next.
 - **Message row**: type after `>` and press `Enter` or click `SEND` to send.
   `[ IMG ]` opens a file picker for a PNG or JPEG picture. `[ CLEAR ]` asks
   before it clears this chat on this device.
-- **Panels**: `[ INFO ]`, `[ HELP ]` and the clear-chat question open in a
-  centered panel over a dimmed window. Close a panel with `Esc`, its `[ X ]`
-  button, or a click outside the panel. Scroll a long panel with the mouse
-  wheel.
+- **Panels**: `[ DEVICES ]`, a chat request, `[ INFO ]`, `[ HELP ]` and the
+  clear-chat question open in a centered panel over a dimmed window. Close a
+  normal panel with `Esc`, its `[ X ]` button, or a click outside the panel.
+  Scroll a long panel with the mouse wheel.
 
 | Input | Action |
 | --- | --- |
+| `[ DEVICES ]` | scan for nearby devices (up to 8 seconds) and show the list |
+| click a device in the list | send a chat request to that device |
+| `[ ACCEPT ]` / `[ DECLINE ]` | answer a chat request on this device |
 | type + `Enter` | send the message |
 | `SEND` button | send the message |
 | `[ IMG ]` | choose a PNG or JPEG picture to send |
 | drag a PNG or JPEG onto the window | send that picture |
 | `[ CLEAR ]` | ask before clearing the chat on this device; pick `[ CANCEL ]` or `[ CLEAR ]` |
-| `[ INFO ]` | device name, node id, advertisement, link, radio state, message and image counts, version |
+| `[ INFO ]` | device name, node id, advertisement, link, security code, radio state, message and image counts, version |
 | `[ HELP ]` | list controls and buttons |
 | `Esc` | close a panel, or clear the message box |
 | `Ctrl+Q` | close Nullwave |
 | mouse wheel | scroll the chat, or the open panel |
 
-If you press `Enter` or `SEND` while no peer is linked, an `ERROR` row appears
+If you press `Enter` or `SEND` while no chat is open, an `ERROR` row appears
 and the message stays in the message box. Type more text and it is added to
-the end; press `Enter` again once the other device is found.
+the end; press `Enter` again once a chat is open.
 
-The same goes for images: when no peer is linked, `[ IMG ]` or a dropped file
+The same goes for images: when no chat is open, `[ IMG ]` or a dropped file
 shows an `ERROR` row and the file is not read or sent. The image picker only
 accepts PNG and JPEG files, and the source file stays on the sending device.
 
 Chats are kept in memory only and disappear when Nullwave closes. There is no
-saved history on either device.
+saved history on either device. The chat keys are also only in memory, so a new
+chat always starts with new keys and a new check code.
+
+To stop a chat, close Nullwave on either device (or wait for the other side to
+disappear). Both sides return to `IDLE`, drop the link and go back to slow
+advertising.
 
 ## How the link works
 - **GATT service** `b1e5e4d2-7c3a-4f6b-9d21-5a8c3e0f4b10`
   - RX characteristic (`...b11`, write): connecting side -> accepting side.
   - TX characteristic (`...b12`, notify): accepting side -> connecting side.
-- **Advertisement name** `nw-<16 hex digits>`: the prefix identifies Nullwave
-  and the digits are the node id used for the tie-break.
-- **Handshake.** After the link is set up, both sides send a `Hello` with their
-  user name and the ATT packet size they can handle. The connecting side's
-  value sets the packet size for both directions.
+- **Advertisement name** `nw-<8 hex digits>-<short name>`: the prefix
+  identifies Nullwave, the digits are a per-run short id and the name is the
+  user name cut to 10 plain ASCII characters. The advertisement goes out about
+  once a second.
+- **Scan.** `[ DEVICES ]` scans for up to 8 seconds with a filter on the
+  Nullwave service UUID. Nullwave does not scan at any other time.
+- **Request and accept.** The user picks a device; Nullwave opens a BLE
+  connection to it and sends a `Request` with its user name, its ATT payload
+  size and a fresh X25519 public key. The other device shows the request with a
+  6-digit check code and waits up to 60 seconds. `Accept` carries its user name
+  and its own public key; `Decline` carries only its user name.
+- **Keys.** Both sides compute the same shared secret (X25519) and derive two
+  direction keys with HKDF-SHA256 over a hash of both public keys. The 6-digit
+  code is made from both public keys and both user names. Each direction has
+  its own key and a counter nonce that goes up by one per message.
+- **Encryption.** Every text and image is sealed with ChaCha20-Poly1305
+  (16-byte tag) before it is split into BLE packets. The radio only carries
+  ciphertext after the handshake. A changed, cut, replayed or misdirected
+  message fails the check and ends the chat.
 - **Framing.** Every characteristic value is one packet:
   `kind (u8) | msg_id (u8) | index (u16 LE) | total (u16 LE) | data`.
   Messages are split into packets that fit the negotiated ATT payload and are
-  joined again by the receiver. A message is capped at 32 KB.
-- **Keepalive.** The connecting side writes a tiny ping every 2 seconds when it
-  is idle. The other side drops a silent link after 9 seconds.
-- **Reconnect.** If the link drops, both sides show a system note and go back
-  to advertising and scanning automatically.
+  joined again by the receiver. A message is capped at 32 KB (about 32 KB of
+  plaintext minus the 16-byte tag).
+- **Keepalive.** The connecting side writes a tiny unencrypted ping every 10
+  seconds when it is idle. The other side drops a silent link after 25 seconds.
+- **No automatic reconnect.** When a chat ends, both sides go back to `IDLE`
+  and slow advertising. A new chat needs a new pick and a new accept.
 - **Scan-only fallback.** If this device cannot advertise (or cannot publish
-  its GATT service), it scans and connects to any Nullwave peer it hears. The
-  other device advertises and accepts as usual.
+  its GATT service), it can still open `[ DEVICES ]` and pick a peer; the
+  status message says why advertising is off.
 
 ## Images
 Choose a PNG or JPEG with `[ IMG ]` or drop the file onto the window. Only the
@@ -434,9 +494,10 @@ the sending device.
 
 ## Limits
 - **Not yet tested on real Bluetooth radios.** The cloud machine used for this
-  build has no Bluetooth adapter and no BlueZ. The window, protocol, image
-  pipeline, `--check` and unit tests run there; the two-device link still needs
-  a test on two Fedora machines.
+  build has no Bluetooth adapter and no BlueZ. The window, protocol, crypto,
+  image pipeline, `--check` and unit tests run there; the device list, the
+  request/accept step, the encrypted link and the quiet-radio timing still
+  need a test on two Fedora machines.
 - **Window testing.** The desktop window was checked in a virtual display
   (GTK 4.14) with scripted mouse and keyboard input. It has not been tried by
   hand on a physical GNOME desktop or on Niri + DMS yet. The prebuilt binary
@@ -446,9 +507,14 @@ the sending device.
   [macOS port (in progress)](#macos-port-in-progress).
 - BLE is for small, chat-sized data. A few KB image is fine; large files are
   not. Link speed depends on the two adapters (typically tens of KB/s).
-- **No end-to-end encryption yet.** There are no accounts and no server, but
-  messages are not encrypted by Nullwave. Link encryption depends on the
-  operating system's Bluetooth security. Do not send secrets.
+- **Encryption is new and untested on real radios.** The crypto module has
+  unit tests (key agreement, check code, tamper and replay checks), but
+  two-device tests over real Bluetooth are still open. There is no account or
+  long-term identity: trust comes from comparing the 6-digit code on both
+  screens once per chat. If you skip that check, an active attacker in radio
+  range could sit in the middle. Text and image contents are encrypted; who
+  talks to whom, when, and how much data is sent are not hidden. Bluetooth
+  pairing or bonding at the operating system level is unchanged.
 
 ## Project layout
 ```
@@ -463,13 +529,14 @@ assets/icon-{48,64,128,256,512,1024}.png  app icon sizes (Linux uses 48-256; mac
 assets/logo-mark.png              small wave logo for the window top bar
 assets/style.css                  dark terminal-style window theme
 src/main.rs                       entry point and command-line flags
-src/gui.rs                        GTK 4 window: top bar, chat log, message box, panels, file picker, drag and drop
-src/app.rs                        chat state and formatting (no widgets; unit tested)
+src/gui.rs                        GTK 4 window: top bar, chat log, message box, device and request panels, file picker, drag and drop
+src/app.rs                        chat state, device list, request state and formatting (no widgets; unit tested)
 src/desktop.rs                    Linux app-menu entry and icon install/uninstall; a Linux-only note on other systems
-src/ble.rs                        Bluetooth LE: advertise, scan, connect, GATT server/client (BlueZ on Linux, CoreBluetooth on macOS)
-src/proto.rs                      packet format, fragmentation, reassembly, UUIDs
+src/ble.rs                        Bluetooth LE: slow advertising, on-demand scan, request/accept, encrypted chat, GATT server/client (BlueZ on Linux, CoreBluetooth on macOS)
+src/crypto.rs                     X25519 key exchange, HKDF keys, ChaCha20-Poly1305 sealing, 6-digit check code
+src/proto.rs                      packet format, request/accept/decline, fragmentation, reassembly, UUIDs
 src/image.rs                      shrink + JPEG encode, decode to pixels for the window
-src/identity.rs                   device user name, node id, advertisement name, tie-break
+src/identity.rs                   device user name, node id, short advertisement name
 src/link.rs                       events and commands between the window and the radio worker
 src/doctor.rs                     read-only `--check`: full Linux/BlueZ check; basic platform check on macOS
 ```
@@ -512,7 +579,7 @@ To install the built binary, copy it to your PATH:
 
 ### Tests and release builds
 ```sh
-cargo test                # protocol, image compression, identity, doctor, chat model, desktop files
+cargo test                # protocol, crypto, image compression, identity, doctor, chat model, desktop files
 cargo build --release --locked
 
 # Refresh the prebuilt binary used by install.sh. Build it against glibc 2.39

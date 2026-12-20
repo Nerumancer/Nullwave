@@ -4,13 +4,16 @@ use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::proto::{ADV_ID_HEX, ADV_PREFIX, sanitize_username};
+use crate::proto::{ADV_PREFIX, ADV_SHORT_HEX, sanitize_username};
+
+/// How many characters of the user name go into the advertisement name.
+const ADV_NAME_CHARS: usize = 10;
 
 #[derive(Debug, Clone)]
 pub struct Identity {
     /// Display name. It comes from this device, not from an account.
     pub username: String,
-    /// Random id for this run. It breaks ties so that only one side connects.
+    /// Random id for this run. The INFO panel shows it as the node id.
     pub id: u64,
 }
 
@@ -22,9 +25,18 @@ impl Identity {
         }
     }
 
-    /// Name put in the BLE advertisement, e.g. `nw-1a2b3c4d5e6f7788`.
+    /// Eight hex digits that tell two devices with the same user name apart.
+    pub fn short_id(&self) -> String {
+        format!("{:08x}", (self.id & 0xffff_ffff) as u32)
+    }
+
+    /// Name put in the BLE advertisement, e.g. `nw-1a2b3c4d-alice`.
     pub fn adv_name(&self) -> String {
-        format!("{ADV_PREFIX}{:016x}", self.id)
+        format!(
+            "{ADV_PREFIX}{}-{}",
+            self.short_id(),
+            adv_username(&self.username)
+        )
     }
 }
 
@@ -53,26 +65,55 @@ fn random_id() -> u64 {
     if id == 0 { 1 } else { id }
 }
 
-/// Read the peer id out of an advertisement name. Returns `None` for other devices.
-pub fn parse_adv_name(name: &str) -> Option<u64> {
-    let hex = name.strip_prefix(ADV_PREFIX)?;
-    if hex.len() != ADV_ID_HEX {
+/// Short, plain ASCII name for the small advertisement. Everything else
+/// becomes `_`, so the packet stays small and safe to show.
+fn adv_username(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(ADV_NAME_CHARS)
+        .collect();
+    let trimmed = cleaned.trim_matches(|c| c == '_' || c == '-');
+    if trimmed.is_empty() {
+        "user".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// What one Nullwave advertisement says: the short id and the display name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Announce {
+    pub short: String,
+    pub name: String,
+}
+
+/// Read a Nullwave advertisement name, e.g. `nw-1a2b3c4d-alice`.
+///
+/// Returns `None` for other devices. A name with no readable user name (for
+/// example when a stack hides the second half) still counts as Nullwave.
+pub fn parse_adv_name(name: &str) -> Option<Announce> {
+    let rest = name.strip_prefix(ADV_PREFIX)?;
+    let (short, tail) = match rest.split_once('-') {
+        Some((short, tail)) => (short, Some(tail)),
+        None => (rest, None),
+    };
+    if short.len() != ADV_SHORT_HEX || !short.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    u64::from_str_radix(hex, 16).ok()
-}
-
-/// Tie-break rule: of two peers that both advertise and scan, only the one with
-/// the larger id opens the connection. The other one stays on its GATT server.
-pub fn should_initiate(my_id: u64, peer_id: u64) -> bool {
-    my_id > peer_id
-}
-
-/// Whether this device should open a connection to a peer seen in a scan.
-/// In scan-only mode (this device could not advertise) any Nullwave peer is
-/// fine: the other device can only be waiting on its GATT server.
-pub fn should_connect(my_id: u64, peer_id: u64, scan_only: bool) -> bool {
-    scan_only || should_initiate(my_id, peer_id)
+    let display = tail
+        .map(sanitize_username)
+        .filter(|name| !name.is_empty() && name != "user");
+    Some(Announce {
+        short: short.to_ascii_lowercase(),
+        name: display.unwrap_or_else(|| "Nullwave device".into()),
+    })
 }
 
 #[cfg(test)]
@@ -81,26 +122,46 @@ mod tests {
 
     #[test]
     fn adv_name_round_trip() {
-        let id = 0x0123_4567_89ab_cdefu64;
-        let name = format!("{ADV_PREFIX}{id:016x}");
-        assert_eq!(parse_adv_name(&name), Some(id));
+        let name = format!("{ADV_PREFIX}1a2b3c4d-alice");
+        assert_eq!(
+            parse_adv_name(&name),
+            Some(Announce {
+                short: "1a2b3c4d".into(),
+                name: "alice".into()
+            })
+        );
+        assert_eq!(
+            parse_adv_name("nw-1A2B3C4D"),
+            Some(Announce {
+                short: "1a2b3c4d".into(),
+                name: "Nullwave device".into()
+            })
+        );
         assert_eq!(parse_adv_name("OtherDevice"), None);
-        assert_eq!(parse_adv_name("nw-xyz"), None);
+        assert_eq!(parse_adv_name("nw-xyz-alice"), None);
+        assert_eq!(
+            parse_adv_name("nw-1a2b3c4d-"),
+            Some(Announce {
+                short: "1a2b3c4d".into(),
+                name: "Nullwave device".into()
+            })
+        );
     }
 
     #[test]
-    fn exactly_one_side_initiates() {
-        for (a, b) in [(1u64, 2u64), (2, 1), (0xdead_beef, 0xfeed_face)] {
-            assert_ne!(should_initiate(a, b), should_initiate(b, a));
-        }
-        assert!(!should_initiate(7, 7));
-    }
-
-    #[test]
-    fn scan_only_connects_to_any_peer() {
-        assert!(should_connect(1, 2, true));
-        assert!(!should_connect(1, 2, false));
-        assert!(should_connect(2, 1, false));
+    fn identity_makes_a_short_plain_advertisement() {
+        let identity = Identity {
+            username: "al ice ☃".into(),
+            id: 0x0123_4567_89ab_cdef,
+        };
+        assert_eq!(identity.short_id(), "89abcdef");
+        let name = identity.adv_name();
+        assert_eq!(name, "nw-89abcdef-al_ice");
+        assert!(name.len() <= 22, "advertisement name stays small: {name}");
+        let parsed = parse_adv_name(&name).unwrap();
+        assert_eq!(parsed.short, "89abcdef");
+        assert_eq!(parsed.name, "al_ice");
+        assert_eq!(adv_username("☃☃☃"), "user");
     }
 
     #[test]
