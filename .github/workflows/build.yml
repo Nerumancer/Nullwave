@@ -8,7 +8,7 @@ name: Build
 # Release files:
 #   Linux x86_64:  nullwave-linux-x86_64.tar.gz, .deb, .rpm, .AppImage, .flatpak
 #   macOS:         nullwave-macos-arm64.zip, nullwave-macos-x86_64.zip
-#   Windows:       nullwave-windows-x86_64.zip, -i686.zip, -arm64.zip
+#   Windows:       nullwave-windows-x86_64.zip, nullwave-windows-arm64.zip
 #   All:           SHA256SUMS.txt
 
 on:
@@ -109,6 +109,7 @@ jobs:
               git rm -q "$old"
             fi
           done
+          mkdir -p dist
           install -m 0755 artifact/nullwave "dist/nullwave-${VERSION}-linux-x86_64"
           SHA=$(sha256sum "dist/nullwave-${VERSION}-linux-x86_64" | cut -d' ' -f1)
           sed -i "s|^BINARY_NAME=.*|BINARY_NAME=\"nullwave-${VERSION}-linux-x86_64\"|" install.sh
@@ -171,17 +172,6 @@ jobs:
               mingw-w64-ucrt-x86_64-gcc
               mingw-w64-ucrt-x86_64-gtk4
               mingw-w64-ucrt-x86_64-pkgconf
-          - arch: i686
-            runner: windows-latest
-            msystem: MINGW32
-            target: i686-pc-windows-gnu
-            linker: i686-w64-mingw32-gcc
-            cc: i686-w64-mingw32-gcc
-            ar: i686-w64-mingw32-ar
-            packages: >-
-              mingw-w64-i686-gcc
-              mingw-w64-i686-gtk4
-              mingw-w64-i686-pkgconf
           - arch: arm64
             runner: windows-11-arm
             msystem: CLANGARM64
