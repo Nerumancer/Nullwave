@@ -1,12 +1,14 @@
 #!/bin/sh
 # Package Nullwave for Windows from an MSYS2 shell.
 #
-# Supports three architectures:
+# Supports two architectures:
 #   x86_64  MSYS2 UCRT64 shell,     target x86_64-pc-windows-gnu   (default)
-#   i686    MSYS2 MINGW32 shell,    target i686-pc-windows-gnu
 #   arm64   MSYS2 CLANGARM64 shell, target aarch64-pc-windows-gnullvm
 #
-# Usage: ./windows-app.sh [x86_64|i686|arm64] [path/to/nullwave.exe]
+# There is no 32-bit (i686) build: MSYS2 no longer ships GTK 4 for 32-bit
+# Windows.
+#
+# Usage: ./windows-app.sh [x86_64|arm64] [path/to/nullwave.exe]
 # Run it in the MSYS2 shell for the arch, after
 # `cargo build --release --locked --target <target>`, or let
 # .github/workflows/build.yml run it.
@@ -18,7 +20,6 @@
 #
 # Needs the MSYS2 GTK 4 and pkgconf packages for that environment:
 #   UCRT64:     mingw-w64-ucrt-x86_64-gtk4, mingw-w64-ucrt-x86_64-pkgconf
-#   MINGW32:    mingw-w64-i686-gtk4, mingw-w64-i686-pkgconf
 #   CLANGARM64: mingw-w64-clang-aarch64-gtk4, mingw-w64-clang-aarch64-pkgconf
 
 set -eu
@@ -26,7 +27,6 @@ set -eu
 ARCH="x86_64"
 case "${1:-}" in
     x86_64 | amd64) ARCH="x86_64"; shift ;;
-    i686 | x86) ARCH="i686"; shift ;;
     arm64 | aarch64) ARCH="arm64"; shift ;;
 esac
 
@@ -35,11 +35,6 @@ case "$ARCH" in
         TARGET_TRIPLE="x86_64-pc-windows-gnu"
         DEFAULT_PREFIX="/ucrt64"
         ARCH_LABEL="x86_64"
-        ;;
-    i686)
-        TARGET_TRIPLE="i686-pc-windows-gnu"
-        DEFAULT_PREFIX="/mingw32"
-        ARCH_LABEL="x86 (i686)"
         ;;
     arm64)
         TARGET_TRIPLE="aarch64-pc-windows-gnullvm"

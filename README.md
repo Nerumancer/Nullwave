@@ -13,8 +13,8 @@ time.
 **Primary target: Fedora Linux** (latest release; GNOME or Niri with DMS). It
 needs the GTK 4.12 or newer runtime, which Fedora Workstation already has.
 Wayland and X11 both work. Linux packages (`.deb`, `.rpm`, AppImage, Flatpak),
-macOS builds for Apple Silicon and Intel, and Windows builds for x86, x86_64
-and arm64 are made by GitHub Actions. See
+macOS builds for Apple Silicon and Intel, and Windows builds for x86_64 and
+arm64 are made by GitHub Actions. See
 [Downloads and releases](#downloads-and-releases). The macOS and Windows builds
 have not been run on a real Mac or Windows machine yet.
 
@@ -179,8 +179,10 @@ Actions tab:
 | macOS (Apple Silicon) | `nullwave-macos-arm64.zip` | `Nullwave.app`, built by `./macos-app.sh` |
 | macOS (Intel) | `nullwave-macos-x86_64.zip` | `Nullwave.app`, built by `./macos-app.sh` |
 | Windows x86_64 | `nullwave-windows-x86_64.zip` | `bin/nullwave.exe`, GTK 4 runtime, loaders, schemas, icons, `README.txt` |
-| Windows x86 | `nullwave-windows-i686.zip` | same layout, 32-bit build |
 | Windows arm64 | `nullwave-windows-arm64.zip` | same layout, Windows on ARM build |
+
+There is no 32-bit Windows (x86) build: MSYS2, which supplies the GTK 4
+runtime used by the Windows zip, no longer ships GTK 4 for 32-bit Windows.
 
 A GitHub Release also includes `SHA256SUMS.txt`.
 
@@ -202,8 +204,8 @@ the Flatpak), the "Nullwave" app-menu entry and the wave icons. The `.deb`,
 `.rpm` and AppImage packages are x86_64 only; the Flatpak is built on x86_64.
 
 **Windows (GitHub Actions build, not yet run on Windows)**
-1. Unzip `nullwave-windows-x86_64.zip` (or the `-i686` / `-arm64` zip for those
-   CPU types) and keep `bin`, `lib` and `share` together in one folder.
+1. Unzip `nullwave-windows-x86_64.zip` (or the `-arm64` zip for Windows on
+   ARM) and keep `bin`, `lib` and `share` together in one folder.
 2. Turn Bluetooth on in **Settings → Bluetooth & devices**.
 3. Start `bin\nullwave.exe` (or make a shortcut to it). A console window
    opens with it; leave that window open while Nullwave runs.
@@ -584,8 +586,9 @@ the sending device.
   `NSBluetoothAlwaysUsageDescription`. See
   [macOS port (in progress)](#macos-port-in-progress).
 - **Windows**: built by GitHub Actions for x86_64 (`x86_64-pc-windows-gnu`,
-  MSYS2 UCRT64), x86 (`i686-pc-windows-gnu`, MSYS2 MINGW32) and arm64
-  (`aarch64-pc-windows-gnullvm`, MSYS2 CLANGARM64); not run on a Windows
+  MSYS2 UCRT64) and arm64 (`aarch64-pc-windows-gnullvm`, MSYS2 CLANGARM64);
+  there is no 32-bit x86 build because MSYS2 has no GTK 4 for it; not run on a
+  Windows
   machine yet. It uses the Windows Bluetooth LE API (WinRT) and ships its
   GTK 4 runtime in the zip. It opens with a console window. The in-app update
   is Linux-only.
@@ -602,9 +605,8 @@ the sending device.
   needs GTK 4.12 or newer at runtime.
 - **macOS and Windows builds are new and untested.** The workflow in
   `.github/workflows/build.yml` builds `Nullwave.app` for Apple Silicon and
-  Intel on Mac runners and `nullwave.exe` for x86_64, x86 and arm64 on Windows
-  runners, but none of these builds has been started on a real Mac or Windows
-  machine yet. The macOS app needs Homebrew GTK 4. On Windows, check the zip
+  Intel on Mac runners and `nullwave.exe` for x86_64, x86 and arm64 on Windows runners, but none of these builds has been started on a real Mac or
+  Windows machine yet. The macOS app needs Homebrew GTK 4. On Windows, check the zip
   layout (DLLs, loaders, schemas) and the Bluetooth flow first. The in-app
   update works on Linux x86_64 only. See
   [Downloads and releases](#downloads-and-releases) and
@@ -637,7 +639,7 @@ flatpak/build-flatpak.sh          Flatpak bundle builder (stages the binary, ico
 flatpak/io.github.nerumancer.Nullwave.yaml  Flatpak manifest (org.gnome.Platform//49)
 packaging/io.github.nerumancer.Nullwave.desktop     desktop entry used by the Linux packages
 packaging/io.github.nerumancer.Nullwave.metainfo.xml  AppStream metainfo for deb, rpm, AppImage and Flatpak
-.github/workflows/build.yml       GitHub Actions: builds Linux (tar, deb, rpm, AppImage, Flatpak), macOS (arm64, x86_64) and Windows (x86_64, i686, arm64); makes a Release on v* tags
+.github/workflows/build.yml       GitHub Actions: builds Linux (tar, deb, rpm, AppImage, Flatpak), macOS (arm64, x86_64) and Windows (x86_64, arm64); makes a Release on v* tags
 macos/Info.plist.in               macOS bundle Info.plist template: bundle id, version, Bluetooth usage text
 dist/nullwave-0.1.1-linux-x86_64  prebuilt x86_64 Linux binary (about 1.4 MB)
 assets/logo.svg                   wave logo mark (source)
