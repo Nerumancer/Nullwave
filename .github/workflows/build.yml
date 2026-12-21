@@ -1,15 +1,8 @@
 name: Build
 
 # Builds Nullwave for Linux, macOS and Windows on every push and pull request.
-# Each job uploads download artifacts. A tag that starts with v (for example
-# v0.1.1) also makes a GitHub Release with all the files attached; v0.* tags
-# are marked as pre-releases.
-#
-# Release files:
-#   Linux x86_64:  nullwave-linux-x86_64.tar.gz, .deb, .rpm, .AppImage, .flatpak
-#   macOS:         nullwave-macos-arm64.zip, nullwave-macos-x86_64.zip
-#   Windows:       nullwave-windows-x86_64.zip, -i686.zip, -arm64.zip
-#   All:           SHA256SUMS.txt
+# Each job uploads a download artifact; a tag like v0.2.0 also makes a GitHub
+# Release with all three files attached.
 
 on:
   push:
@@ -23,17 +16,17 @@ permissions:
 
 jobs:
   linux:
-    name: Linux x86_64 (tar, deb, rpm, AppImage)
+    name: Linux x86_64
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-      - name: Install GTK 4 and packaging tools
+      - name: Install GTK 4
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev rpm
+          sudo apt-get install -y libgtk-4-dev
       - name: Check formatting
         run: cargo fmt --check
       - name: Test
@@ -42,103 +35,20 @@ jobs:
         run: cargo build --release --locked
       - name: Check the prebuilt binary hash
         run: |
-          BIN_NAME=$(sed -n 's/^BINARY_NAME="\(.*\)"$/\1/p' install.sh)
-          BIN_SHA=$(sed -n 's/^BINARY_SHA256="\(.*\)"$/\1/p' install.sh)
-          test -f "dist/$BIN_NAME"
-          echo "$BIN_SHA  dist/$BIN_NAME" | sha256sum --check -
-      - name: Make the tarball
-        run: tar -czf dist/nullwave-linux-x86_64.tar.gz -C target/release nullwave
-      - name: Package deb, rpm and AppImage
-        run: ./linux-package.sh target/release/nullwave
+          grep -q "^BINARY_SHA256=\"$(sha256sum dist/nullwave-0.1.0-linux-x86_64 | cut -d' ' -f1)\"$" install.sh
+      - name: Package
+        run: tar -czf nullwave-linux-x86_64.tar.gz -C target/release nullwave
       - uses: actions/upload-artifact@v4
         with:
           name: nullwave-linux-x86_64
-          path: |
-            dist/nullwave-linux-x86_64.tar.gz
-            dist/*.deb
-            dist/*.rpm
-            dist/*.AppImage
-
-  flatpak:
-    name: Linux x86_64 (Flatpak)
-    needs: [linux]
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: nullwave-linux-x86_64
-          path: dist
-      - name: Unpack the Linux binary
-        run: tar -xzf dist/nullwave-linux-x86_64.tar.gz -C dist
-      - name: Install flatpak and flatpak-builder
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y flatpak flatpak-builder
-      - name: Install the GNOME runtime and SDK
-        run: |
-          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user -y --noninteractive flathub org.gnome.Platform//49 org.gnome.Sdk//49
-      - name: Build the Flatpak bundle
-        run: ./flatpak/build-flatpak.sh dist/nullwave
-      - uses: actions/upload-artifact@v4
-        with:
-          name: nullwave-flatpak-x86_64
-          path: dist/*.flatpak
-
-  update-installer:
-    name: Update install.sh and prebuilt binary
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux]
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-          fetch-depth: 0
-      - uses: actions/download-artifact@v4
-        with:
-          name: nullwave-linux-x86_64
-          path: artifact
-      - name: Commit the new binary and install.sh on main
-        run: |
-          VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
-          tar -xzf artifact/nullwave-linux-x86_64.tar.gz -C artifact
-          for old in dist/nullwave-*-linux-x86_64; do
-            if [ -f "$old" ] && [ "$old" != "dist/nullwave-${VERSION}-linux-x86_64" ]; then
-              git rm -q "$old"
-            fi
-          done
-          install -m 0755 artifact/nullwave "dist/nullwave-${VERSION}-linux-x86_64"
-          SHA=$(sha256sum "dist/nullwave-${VERSION}-linux-x86_64" | cut -d' ' -f1)
-          sed -i "s|^BINARY_NAME=.*|BINARY_NAME=\"nullwave-${VERSION}-linux-x86_64\"|" install.sh
-          sed -i "s|^BINARY_SHA256=.*|BINARY_SHA256=\"${SHA}\"|" install.sh
-          git add dist install.sh
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "Update dist binary and install.sh for ${VERSION} [skip ci]"
-          git push origin HEAD:main
+          path: nullwave-linux-x86_64.tar.gz
 
   macos:
-    name: macOS (${{ matrix.name }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Apple Silicon
-            runner: macos-15
-            arch: arm64
-            target: aarch64-apple-darwin
-          - name: Intel
-            runner: macos-15-intel
-            arch: x86_64
-            target: x86_64-apple-darwin
-    runs-on: ${{ matrix.runner }}
+    name: macOS (Apple Silicon)
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
       - name: Install GTK 4
         run: brew install gtk4 pkgconf
       - name: Test
@@ -146,116 +56,60 @@ jobs:
           export PKG_CONFIG_PATH="$(brew --prefix)/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
           cargo test --locked
       - name: Build Nullwave.app
-        run: ./macos-app.sh --target ${{ matrix.target }}
+        run: ./macos-app.sh
       - name: Zip the app
-        run: ditto -c -k --keepParent dist/Nullwave.app "nullwave-macos-${{ matrix.arch }}.zip"
+        run: ditto -c -k --keepParent dist/Nullwave.app nullwave-macos-arm64.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: nullwave-macos-${{ matrix.arch }}
-          path: nullwave-macos-${{ matrix.arch }}.zip
+          name: nullwave-macos-arm64
+          path: nullwave-macos-arm64.zip
 
   windows:
-    name: Windows ${{ matrix.arch }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x86_64
-            runner: windows-latest
-            msystem: UCRT64
-            target: x86_64-pc-windows-gnu
-            linker: x86_64-w64-mingw32-gcc
-            cc: x86_64-w64-mingw32-gcc
-            ar: x86_64-w64-mingw32-ar
-            packages: >-
-              mingw-w64-ucrt-x86_64-gcc
-              mingw-w64-ucrt-x86_64-gtk4
-              mingw-w64-ucrt-x86_64-pkgconf
-          - arch: i686
-            runner: windows-latest
-            msystem: MINGW32
-            target: i686-pc-windows-gnu
-            linker: i686-w64-mingw32-gcc
-            cc: i686-w64-mingw32-gcc
-            ar: i686-w64-mingw32-ar
-            packages: >-
-              mingw-w64-i686-gcc
-              mingw-w64-i686-gtk4
-              mingw-w64-i686-pkgconf
-          - arch: arm64
-            runner: windows-11-arm
-            msystem: CLANGARM64
-            target: aarch64-pc-windows-gnullvm
-            linker: clang
-            cc: clang
-            ar: llvm-ar
-            packages: >-
-              mingw-w64-clang-aarch64-clang
-              mingw-w64-clang-aarch64-gtk4
-              mingw-w64-clang-aarch64-pkgconf
-    runs-on: ${{ matrix.runner }}
+    name: Windows x86_64
+    runs-on: windows-latest
     defaults:
-      run:
+      run: 
         shell: msys2 {0}
     steps:
       - uses: actions/checkout@v4
       - uses: msys2/setup-msys2@v2
         with:
-          msystem: ${{ matrix.msystem }}
+          msystem: UCRT64
           update: true
-          install: ${{ matrix.packages }}
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-pkgconf
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: x86_64-pc-windows-gnu
       - name: Build and package
-        env:
-          WINDOWS_ARCH: ${{ matrix.arch }}
-          WINDOWS_TARGET: ${{ matrix.target }}
-          WINDOWS_LINKER: ${{ matrix.linker }}
-          WINDOWS_CC: ${{ matrix.cc }}
-          WINDOWS_AR: ${{ matrix.ar }}
         run: |
-          export PATH="$(cygpath -u "$USERPROFILE")/.cargo/bin:$MINGW_PREFIX/bin:$PATH"
-          export PKG_CONFIG_PATH="$MINGW_PREFIX/lib/pkgconfig:$MINGW_PREFIX/share/pkgconfig"
+          export PATH="$(cygpath -u "$USERPROFILE")/.cargo/bin:/ucrt64/bin:$PATH"
+          export PKG_CONFIG_PATH="/ucrt64/lib/pkgconfig:/ucrt64/share/pkgconfig"
           export PKG_CONFIG_ALLOW_CROSS=1
-          TARGET_UPPER=$(printf '%s' "$WINDOWS_TARGET" | tr 'a-z-' 'A-Z_')
-          TARGET_CC=$(printf '%s' "$WINDOWS_TARGET" | tr '-' '_')
-          export "CARGO_TARGET_${TARGET_UPPER}_LINKER=$WINDOWS_LINKER"
-          export "CC_${TARGET_CC}=$WINDOWS_CC"
-          export "AR_${TARGET_CC}=$WINDOWS_AR"
-          cargo build --release --locked --target "$WINDOWS_TARGET"
-          ./windows-app.sh "$WINDOWS_ARCH" "target/$WINDOWS_TARGET/release/nullwave.exe"
+          export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
+          cargo build --release --locked --target x86_64-pc-windows-gnu
+          ./windows-app.sh
       - name: Zip the folder
         shell: pwsh
-        run: Compress-Archive -Path "dist/nullwave-windows-${{ matrix.arch }}" -DestinationPath "nullwave-windows-${{ matrix.arch }}.zip"
+        run: Compress-Archive -Path dist/nullwave-windows-x86_64 -DestinationPath nullwave-windows-x86_64.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: nullwave-windows-${{ matrix.arch }}
-          path: nullwave-windows-${{ matrix.arch }}.zip
+          name: nullwave-windows-x86_64
+          path: nullwave-windows-x86_64.zip
 
   release:
     name: Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, flatpak, macos, windows]
+    needs: [linux, macos, windows]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
-      - name: Make checksums
-        run: |
-          cd artifacts
-          sha256sum * > SHA256SUMS.txt
-          cat SHA256SUMS.txt
       - name: Publish the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          PRERELEASE=""
-          case "$GITHUB_REF_NAME" in
-            v0.*) PRERELEASE="--prerelease" ;;
-          esac
-          gh release create "$GITHUB_REF_NAME" artifacts/* \
-            --title "Nullwave $GITHUB_REF_NAME" \
-            --generate-notes $PRERELEASE
+        run: gh release create "$GITHUB_REF_NAME" artifacts/* --title "Nullwave $GITHUB_REF_NAME" --generate-notes
