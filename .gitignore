@@ -1,1 +1,9 @@
 /target
+/dist/*.deb
+/dist/*.rpm
+/dist/*.AppImage
+/dist/*.flatpak
+/dist/*.tar.gz
+/dist/*.zip
+/dist/nullwave-windows-*
+/dist/Nullwave.app

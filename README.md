@@ -12,10 +12,11 @@ time.
 
 **Primary target: Fedora Linux** (latest release; GNOME or Niri with DMS). It
 needs the GTK 4.12 or newer runtime, which Fedora Workstation already has.
-Wayland and X11 both work. macOS and Windows builds are made by GitHub Actions:
-each push builds `Nullwave.app` for Apple Silicon and a `nullwave.exe` zip for
-Windows x86_64. See [macOS and Windows builds](#macos-and-windows-builds).
-Neither has been run on a real Mac or Windows machine yet.
+Wayland and X11 both work. Linux packages (`.deb`, `.rpm`, AppImage, Flatpak),
+macOS builds for Apple Silicon and Intel, and Windows builds for x86, x86_64
+and arm64 are made by GitHub Actions. See
+[Downloads and releases](#downloads-and-releases). The macOS and Windows builds
+have not been run on a real Mac or Windows machine yet.
 
 ## What it is
 - **One small standalone Rust binary** (about 1.4 MB) with a native GTK 4
@@ -161,30 +162,48 @@ above instead of layering packages on the host.
 
 **macOS and Windows:** built by GitHub Actions, not by `install.sh`.
 `install.sh` stops on macOS and Windows. See
-[macOS and Windows builds](#macos-and-windows-builds).
+[Downloads and releases](#downloads-and-releases).
 
-## macOS and Windows builds
+## Downloads and releases
 The workflow in `.github/workflows/build.yml` runs on GitHub for every push and
-pull request. It makes three download files ("artifacts" on the run page in
-the Actions tab):
+pull request and uploads these files as artifacts on the run page in the
+Actions tab:
 
 | Build | File | Contents |
 | --- | --- | --- |
 | Linux x86_64 | `nullwave-linux-x86_64.tar.gz` | `nullwave` release binary (same code as `dist/`) |
+| Debian / Ubuntu | `nullwave_0.1.1_amd64.deb` | binary, desktop entry, icons, AppStream metainfo |
+| Fedora / RPM | `nullwave-0.1.1-1.x86_64.rpm` | binary, desktop entry, icons, AppStream metainfo |
+| AppImage | `nullwave-0.1.1-x86_64.AppImage` | portable directory image, run with `chmod +x` and start |
+| Flatpak | `nullwave-0.1.1-x86_64.flatpak` | bundle for `org.gnome.Platform//49` |
 | macOS (Apple Silicon) | `nullwave-macos-arm64.zip` | `Nullwave.app`, built by `./macos-app.sh` |
-| Windows x86_64 | `nullwave-windows-x86_64.zip` | `bin/nullwave.exe`, the GTK 4 runtime DLLs, GdkPixbuf loaders, GLib schemas, icon themes, `README.txt` |
+| macOS (Intel) | `nullwave-macos-x86_64.zip` | `Nullwave.app`, built by `./macos-app.sh` |
+| Windows x86_64 | `nullwave-windows-x86_64.zip` | `bin/nullwave.exe`, GTK 4 runtime, loaders, schemas, icons, `README.txt` |
+| Windows x86 | `nullwave-windows-i686.zip` | same layout, 32-bit build |
+| Windows arm64 | `nullwave-windows-arm64.zip` | same layout, Windows on ARM build |
 
-To download a build: open the repository on GitHub, click **Actions**, pick the
-**Build** run you want (the newest one on `main` for the current code), then
-download the file under **Artifacts**.
+A GitHub Release also includes `SHA256SUMS.txt`.
 
-To make a GitHub Release with all three files: push a tag that starts with `v`,
-for example `git tag v0.1.0 && git push origin v0.1.0`. The release job attaches
-the three files to the release page under **Releases**.
+**To make a release**, push a tag that starts with `v`, for example
+`git tag v0.1.1 && git push origin v0.1.1`. The release job waits for every
+build, makes `SHA256SUMS.txt`, and attaches all files to the release page under
+**Releases**. Tags that start with `v0.` are marked as pre-releases.
+
+**Linux packages** (each keeps the GTK 4.12+ runtime of your desktop):
+- `.deb`: `sudo apt install ./nullwave_0.1.1_amd64.deb` (needs `libgtk-4-1`,
+glibc 2.39 or newer).
+- `.rpm`: `sudo dnf install ./nullwave-0.1.1-1.x86_64.rpm` (needs `gtk4`,
+glibc 2.39 or newer).
+- AppImage: `chmod +x nullwave-0.1.1-x86_64.AppImage && ./nullwave-0.1.1-x86_64.AppImage`.
+- Flatpak: `flatpak install --user ./nullwave-0.1.1-x86_64.flatpak`.
+
+All four Linux packages add `/usr/bin/nullwave` (or `/app/bin/nullwave` inside
+the Flatpak), the "Nullwave" app-menu entry and the wave icons. The `.deb`,
+`.rpm` and AppImage packages are x86_64 only; the Flatpak is built on x86_64.
 
 **Windows (GitHub Actions build, not yet run on Windows)**
-1. Unzip `nullwave-windows-x86_64.zip` and keep `bin`, `lib` and `share`
-   together in one folder.
+1. Unzip `nullwave-windows-x86_64.zip` (or the `-i686` / `-arm64` zip for those
+   CPU types) and keep `bin`, `lib` and `share` together in one folder.
 2. Turn Bluetooth on in **Settings → Bluetooth & devices**.
 3. Start `bin\nullwave.exe` (or make a shortcut to it). A console window
    opens with it; leave that window open while Nullwave runs.
@@ -199,17 +218,16 @@ and replace the folder. On Windows, `--check` prints basic facts only, and
 
 **macOS (port in progress)**
 The macOS build needs GTK 4 from Homebrew at run time (it is not bundled in
-the `.app`), runs on Apple Silicon, and is signed ad hoc (for the machine that
-made it, not for distribution). It has not been run on a real Mac yet.
-See [macOS port (in progress)](#macos-port-in-progress).
+the `.app`), is built for Apple Silicon and Intel, and is signed ad hoc (for
+the machine that made it, not for distribution). It has not been run on a real
+Mac yet. See [macOS port (in progress)](#macos-port-in-progress).
 
 ### macOS port (in progress)
 GitHub Actions builds `dist/Nullwave.app` for Apple Silicon
-(`aarch64-apple-darwin`) on every push and uploads it as a zip (see
-[macOS and Windows builds](#macos-and-windows-builds)). Intel Macs can build
-with `./macos-app.sh --target x86_64-apple-darwin` on the Mac. There is no
-macOS installer. Neither the script nor the build has been run on a Mac yet.
-`install.sh` stops on macOS.
+(`aarch64-apple-darwin`) and Intel (`x86_64-apple-darwin`) on every push and
+uploads each as a zip (see [Downloads and releases](#downloads-and-releases)).
+There is no macOS installer. Neither the script nor the build has been run on
+a Mac yet. `install.sh` stops on macOS.
 
 **What is prepared**
 - The BlueZ, `/proc` and `/sys` code in `--check`, the BlueZ error hints in
@@ -289,7 +307,8 @@ GTK 4 (4.12 or newer), `sips` and `iconutil`. It then builds with
 `Contents/MacOS/Nullwave`, `Contents/Info.plist`, `Contents/PkgInfo` and
 `Contents/Resources/Nullwave.icns`, and adds an ad-hoc signature for this Mac.
 `./macos-app.sh --target aarch64-apple-darwin` or
-`--target x86_64-apple-darwin` builds for another Mac CPU; that needs the Rust
+`--target x86_64-apple-darwin` builds for a Mac CPU (the GitHub Actions jobs
+run natively on an Apple Silicon and an Intel runner); that needs the Rust
 target (`rustup target add ...`) and GTK 4 libraries for the same CPU.
 `./macos-app.sh --help` lists the details.
 
@@ -559,15 +578,17 @@ the sending device.
   `--from-source` install command above or build by hand (see
   [Development](#development)). It uses the standard GTK 4 libraries from
   your distribution (`gtk4` on Fedora); the radio code is Rust only.
-- **macOS (port in progress)**: built by GitHub Actions (Apple Silicon) or by
-  `./macos-app.sh` on a Mac; not run on a Mac yet. It needs GTK 4 from
+- **macOS (port in progress)**: built by GitHub Actions for Apple Silicon and
+  Intel, or by `./macos-app.sh` on a Mac; not run on a Mac yet. It needs GTK 4 from
   Homebrew, Apple CoreBluetooth instead of BlueZ, and an `.app` bundle with
   `NSBluetoothAlwaysUsageDescription`. See
   [macOS port (in progress)](#macos-port-in-progress).
-- **Windows**: built by GitHub Actions (`x86_64-pc-windows-gnu` with MSYS2
-  UCRT64 GTK 4); not run on a Windows machine yet. It uses the Windows
-  Bluetooth LE API (WinRT) and ships its GTK 4 runtime in the zip. It opens
-  with a console window. The in-app update is Linux-only.
+- **Windows**: built by GitHub Actions for x86_64 (`x86_64-pc-windows-gnu`,
+  MSYS2 UCRT64), x86 (`i686-pc-windows-gnu`, MSYS2 MINGW32) and arm64
+  (`aarch64-pc-windows-gnullvm`, MSYS2 CLANGARM64); not run on a Windows
+  machine yet. It uses the Windows Bluetooth LE API (WinRT) and ships its
+  GTK 4 runtime in the zip. It opens with a console window. The in-app update
+  is Linux-only.
 
 ## Limits
 - **Not yet tested on real Bluetooth radios.** The cloud machine used for this
@@ -580,12 +601,13 @@ the sending device.
   hand on a physical GNOME desktop or on Niri + DMS yet. The prebuilt binary
   needs GTK 4.12 or newer at runtime.
 - **macOS and Windows builds are new and untested.** The workflow in
-  `.github/workflows/build.yml` builds `Nullwave.app` on a Mac runner and
-  `nullwave.exe` on a Windows runner, but neither build has been started on a
-  real Mac or Windows machine yet. The macOS app needs Homebrew GTK 4. On
-  Windows, check the zip layout (DLLs, loaders, schemas) and the Bluetooth
-  flow first. The in-app update works on Linux x86_64 only. See
-  [macOS and Windows builds](#macos-and-windows-builds) and
+  `.github/workflows/build.yml` builds `Nullwave.app` for Apple Silicon and
+  Intel on Mac runners and `nullwave.exe` for x86_64, x86 and arm64 on Windows
+  runners, but none of these builds has been started on a real Mac or Windows
+  machine yet. The macOS app needs Homebrew GTK 4. On Windows, check the zip
+  layout (DLLs, loaders, schemas) and the Bluetooth flow first. The in-app
+  update works on Linux x86_64 only. See
+  [Downloads and releases](#downloads-and-releases) and
   [macOS port (in progress)](#macos-port-in-progress).
 - **In-app update is Linux x86_64 only and needs GitHub.** `[ UPDATE ]` checks
   the hash from `install.sh`, so the download must match the file the
@@ -609,10 +631,15 @@ the sending device.
 LICENSE                           full GPL-3.0 license text
 install.sh                        installer: prebuilt binary (1.4 MB) or --from-source; desktop entry; PATH; check; --uninstall
 macos-app.sh                      macOS build script: builds dist/Nullwave.app (binary, Info.plist, wave icon)
-windows-app.sh                    Windows packaging script (MSYS2 UCRT64): makes dist/nullwave-windows-x86_64 with the exe and GTK 4 runtime
-.github/workflows/build.yml       GitHub Actions: builds Linux, macOS and Windows files; makes a Release on v* tags
+windows-app.sh                    Windows packaging script (MSYS2 UCRT64, MINGW32 or CLANGARM64): makes dist/nullwave-windows-<arch>
+linux-package.sh                  Linux packaging script: makes .deb, .rpm and .AppImage from a built binary
+flatpak/build-flatpak.sh          Flatpak bundle builder (stages the binary, icons and manifest)
+flatpak/io.github.nerumancer.Nullwave.yaml  Flatpak manifest (org.gnome.Platform//49)
+packaging/io.github.nerumancer.Nullwave.desktop     desktop entry used by the Linux packages
+packaging/io.github.nerumancer.Nullwave.metainfo.xml  AppStream metainfo for deb, rpm, AppImage and Flatpak
+.github/workflows/build.yml       GitHub Actions: builds Linux (tar, deb, rpm, AppImage, Flatpak), macOS (arm64, x86_64) and Windows (x86_64, i686, arm64); makes a Release on v* tags
 macos/Info.plist.in               macOS bundle Info.plist template: bundle id, version, Bluetooth usage text
-dist/nullwave-0.1.0-linux-x86_64  prebuilt x86_64 Linux binary (about 1.4 MB)
+dist/nullwave-0.1.1-linux-x86_64  prebuilt x86_64 Linux binary (about 1.4 MB)
 assets/logo.svg                   wave logo mark (source)
 assets/icon.svg                   app icon: wave logo on a dark tile
 assets/icon-{48,64,128,256,512,1024}.png  app icon sizes (Linux uses 48-256; macOS icon uses 1024)
@@ -677,11 +704,19 @@ cargo build --release --locked
 # (for example in an Ubuntu 24.04 container) with GTK 4.12+ development files
 # to keep the Fedora 40+ baseline. The binary links against the system GTK 4
 # at run time, so it needs GTK 4.12 or newer on the target machine.
-cp target/release/nullwave dist/nullwave-0.1.0-linux-x86_64
-sha256sum dist/nullwave-0.1.0-linux-x86_64  # put this hash in install.sh BINARY_SHA256
+cp target/release/nullwave dist/nullwave-0.1.1-linux-x86_64
+sha256sum dist/nullwave-0.1.1-linux-x86_64  # put this hash in install.sh BINARY_SHA256
 
 # Check that the hash in install.sh matches the binary:
-grep -q "^BINARY_SHA256=\"$(sha256sum dist/nullwave-0.1.0-linux-x86_64 | cut -d' ' -f1)\"$" install.sh
+grep -q "^BINARY_SHA256=\"$(sha256sum dist/nullwave-0.1.1-linux-x86_64 | cut -d' ' -f1)\"$" install.sh
+
+# Make the Linux packages (.deb, .rpm, .AppImage) into dist/:
+./linux-package.sh target/release/nullwave
+# Needs dpkg-deb, rpmbuild (apt install rpm) and curl (for appimagetool).
+
+# Make the Flatpak bundle into dist/ (needs flatpak and flatpak-builder, plus
+# org.gnome.Platform//49 and org.gnome.Sdk//49 from flathub):
+./flatpak/build-flatpak.sh target/release/nullwave
 
 # On a version bump, rename the file to dist/nullwave-<version>-linux-x86_64
 # and update BINARY_NAME (and BINARY_SHA256) in install.sh.

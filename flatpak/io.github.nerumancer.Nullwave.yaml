@@ -1,0 +1,51 @@
+# Flatpak manifest for Nullwave (x86_64 Linux).
+#
+# Build it with ./flatpak/build-flatpak.sh, not directly: that script stages
+# the release binary, icons, desktop entry and metainfo next to this file.
+# GTK 4 comes from the org.gnome.Platform runtime (4.12 or newer).
+
+app-id: io.github.nerumancer.Nullwave
+runtime: org.gnome.Platform
+runtime-version: '49'
+sdk: org.gnome.Sdk
+command: nullwave
+
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=all
+  - --system-talk-name=org.bluez
+
+modules:
+  - name: nullwave
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 nullwave /app/bin/nullwave
+      - install -Dm644 io.github.nerumancer.Nullwave.desktop /app/share/applications/io.github.nerumancer.Nullwave.desktop
+      - install -Dm644 io.github.nerumancer.Nullwave.metainfo.xml /app/share/metainfo/io.github.nerumancer.Nullwave.metainfo.xml
+      - install -Dm644 icon.svg /app/share/icons/hicolor/scalable/apps/io.github.nerumancer.Nullwave.svg
+      - install -Dm644 icon-48.png /app/share/icons/hicolor/48x48/apps/io.github.nerumancer.Nullwave.png
+      - install -Dm644 icon-64.png /app/share/icons/hicolor/64x64/apps/io.github.nerumancer.Nullwave.png
+      - install -Dm644 icon-128.png /app/share/icons/hicolor/128x128/apps/io.github.nerumancer.Nullwave.png
+      - install -Dm644 icon-256.png /app/share/icons/hicolor/256x256/apps/io.github.nerumancer.Nullwave.png
+      - install -Dm644 icon-512.png /app/share/icons/hicolor/512x512/apps/io.github.nerumancer.Nullwave.png
+    sources:
+      - type: file
+        path: nullwave
+      - type: file
+        path: io.github.nerumancer.Nullwave.desktop
+      - type: file
+        path: io.github.nerumancer.Nullwave.metainfo.xml
+      - type: file
+        path: icon.svg
+      - type: file
+        path: icon-48.png
+      - type: file
+        path: icon-64.png
+      - type: file
+        path: icon-128.png
+      - type: file
+        path: icon-256.png
+      - type: file
+        path: icon-512.png

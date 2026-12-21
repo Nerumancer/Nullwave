@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.nerumancer.Nullwave</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <name>Nullwave</name>
+  <summary>Message another device directly over Bluetooth Low Energy</summary>
+  <description>
+    <p>Nullwave is a small desktop app that links two devices directly over Bluetooth Low Energy. It opens a native GTK 4 window with a chat layout. It needs no server, no account and no internet connection.</p>
+    <p>Each chat is encrypted end to end. Both windows show the same 6-digit check code so the two users can compare it.</p>
+  </description>
+  <launchable type="desktop-id">io.github.nerumancer.Nullwave.desktop</launchable>
+  <provides>
+    <binary>nullwave</binary>
+  </provides>
+  <url type="homepage">https://github.com/Nerumancer/Nullwave</url>
+  <url type="bugtracker">https://github.com/Nerumancer/Nullwave/issues</url>
+  <developer>
+    <name>Nerumancer</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.1" date="2026-12-21">
+      <description>
+        <p>First tagged pre-release: Linux packages (deb, rpm, AppImage, Flatpak), macOS builds for Apple Silicon and Intel, and Windows builds for x86, x86_64 and arm64.</p>
+      </description>
+    </release>
+  </releases>
+</component>

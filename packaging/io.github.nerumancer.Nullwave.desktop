@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Nullwave
+GenericName=Bluetooth Messenger
+Comment=Message another device directly over Bluetooth Low Energy
+Exec=nullwave
+Icon=io.github.nerumancer.Nullwave
+Terminal=false
+Categories=Network;Chat;InstantMessaging;
+Keywords=bluetooth;ble;chat;messenger;p2p;offline;
+StartupNotify=true
