@@ -6,5 +6,14 @@
 # isolated prefix without changing Homebrew's own Cellar or opt links.
 set -eu
 
+PREFIX=/usr/local/nw-gtk
+
+if [ ! -d "$PREFIX" ]; then
+    sudo mkdir -p "$PREFIX"
+fi
+if [ ! -w "$PREFIX" ]; then
+    sudo chown "$(id -u):$(id -g)" "$PREFIX"
+fi
+
 here=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 exec python3 "$here/macos-gtk4-intel.py" "$@"

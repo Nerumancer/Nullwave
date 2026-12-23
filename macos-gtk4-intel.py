@@ -278,10 +278,14 @@ def link_kegs():
     linked = 0
     for name, version, _tag, _sha in BOTTLES:
         keg = os.path.join(CELLAR, name, version)
-        for top in tops:
-            source_root = os.path.join(keg, top)
+        roots = [os.path.join(keg, top) for top in tops]
+        # Homebrew stores some etc/var files (for example fontconfig's
+        # fonts.conf) under .bottle/ and pours them into the prefix.
+        roots += [os.path.join(keg, ".bottle", top) for top in tops]
+        for source_root in roots:
             if not os.path.isdir(source_root):
                 continue
+            top = os.path.basename(source_root)
             for dirpath, dirnames, filenames in os.walk(source_root):
                 rel = os.path.relpath(dirpath, source_root)
                 dest_dir = os.path.join(PREFIX, top) if rel == "." else os.path.join(PREFIX, top, rel)
@@ -316,8 +320,20 @@ def main():
             say("missing macOS tool: %s" % tool)
             return 1
 
-    if os.path.isdir(PREFIX):
-        shutil.rmtree(PREFIX)
+    if not os.path.isdir(PREFIX):
+        say("missing %s; create it first (the shell wrapper does this with sudo)" % PREFIX)
+        return 1
+    if not os.access(PREFIX, os.W_OK):
+        say("%s is not writable" % PREFIX)
+        return 1
+    # The wrapper creates PREFIX and owns it, so empty it without removing the
+    # directory itself (its parent /usr/local may not be writable).
+    for entry in os.listdir(PREFIX):
+        path = os.path.join(PREFIX, entry)
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path)
+        else:
+            os.unlink(path)
     os.makedirs(CELLAR, exist_ok=True)
     os.makedirs(OPT, exist_ok=True)
 
