@@ -51,6 +51,23 @@ export HOMEBREW_NO_ENV_HINTS=1
 say "Trusting the local tap..."
 brew trust --tap "$TAP_NAME"
 
+# Homebrew will not install a tap formula with the same name as a formula
+# already installed from homebrew/core. This build machine is disposable, so
+# remove the installed core copies that collide with the pinned bottles; the
+# bottles below put the libraries back at the same opt paths.
+INSTALLED=$(brew list --formula --versions 2>/dev/null | awk '{print $1}' || true)
+for formula in "$TAP_DIR"/Formula/*.rb; do
+    name=$(basename "$formula" .rb)
+    for installed in $INSTALLED; do
+        case "$installed" in
+            "$name" | "$name"@*)
+                say "Removing homebrew/core $installed (replaced by the pinned $name)..."
+                brew uninstall --ignore-dependencies --formula "$installed" >/dev/null
+                ;;
+        esac
+    done
+done
+
 say "Installing GTK 4 from the pinned Intel bottles..."
 brew install --force-bottle "$TAP_NAME/gtk4"
 
