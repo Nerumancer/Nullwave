@@ -147,14 +147,23 @@ jobs:
           else
             brew install gtk4 pkgconf
           fi
-      - name: Add the Homebrew libraries to PKG_CONFIG_PATH
+      - name: Add the GTK 4 libraries to PKG_CONFIG_PATH
         run: |
-          PATHS="$(brew --prefix)/lib/pkgconfig"
-          for pc in "$(brew --prefix)"/opt/*/lib/pkgconfig; do
-            if [ -d "$pc" ]; then
-              PATHS="$PATHS:$pc"
-            fi
-          done
+          if [ "${{ matrix.arch }}" = "x86_64" ]; then
+            PATHS="/usr/local/nw-gtk/opt/gtk4/lib/pkgconfig"
+            for pc in /usr/local/nw-gtk/opt/*/lib/pkgconfig; do
+              if [ -d "$pc" ]; then
+                PATHS="$PATHS:$pc"
+              fi
+            done
+          else
+            PATHS="$(brew --prefix)/lib/pkgconfig"
+            for pc in "$(brew --prefix)"/opt/*/lib/pkgconfig; do
+              if [ -d "$pc" ]; then
+                PATHS="$PATHS:$pc"
+              fi
+            done
+          fi
           echo "PKG_CONFIG_PATH=$PATHS${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
       - name: Test
         run: cargo test --locked
