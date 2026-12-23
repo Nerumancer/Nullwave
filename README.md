@@ -177,7 +177,7 @@ Actions tab:
 | AppImage | `nullwave-0.1.1-x86_64.AppImage` | portable directory image, run with `chmod +x` and start |
 | Flatpak | `nullwave-0.1.1-x86_64.flatpak` | bundle for `org.gnome.Platform//49` |
 | macOS (Apple Silicon) | `nullwave-macos-arm64.zip` | `Nullwave.app`, built by `./macos-app.sh` |
-| macOS (Intel) | `nullwave-macos-x86_64.zip` | `Nullwave.app`, built by `./macos-app.sh` |
+| macOS (Intel) | `nullwave-macos-x86_64.zip` | `Nullwave.app` with bundled GTK 4 (macOS 12 or newer), built by `./macos-gtk4-intel.sh` and `./macos-app.sh` |
 | Windows x86_64 | `nullwave-windows-x86_64.zip` | `bin/nullwave.exe`, GTK 4 runtime, loaders, schemas, icons, `README.txt` |
 | Windows arm64 | `nullwave-windows-arm64.zip` | same layout, Windows on ARM build |
 
@@ -219,16 +219,23 @@ and replace the folder. On Windows, `--check` prints basic facts only, and
 `--install-desktop` is not used.
 
 **macOS (port in progress)**
-The macOS build needs GTK 4 from Homebrew at run time (it is not bundled in
-the `.app`), is built for Apple Silicon and Intel, and is signed ad hoc (for
-the machine that made it, not for distribution). It has not been run on a real
-Mac yet. See [macOS port (in progress)](#macos-port-in-progress).
+The Apple Silicon build needs GTK 4 from Homebrew at run time (it is not
+bundled in the `.app`). The Intel build bundles GTK 4 inside the `.app`, needs
+macOS 12 (Monterey) or newer, and needs no Homebrew GTK install. Both are
+signed ad hoc (for the machine that made it, not for distribution). They have
+not been started by hand on a Mac yet. See
+[macOS port (in progress)](#macos-port-in-progress).
 
 ### macOS port (in progress)
 GitHub Actions builds `dist/Nullwave.app` for Apple Silicon
 (`aarch64-apple-darwin`) and Intel (`x86_64-apple-darwin`) on every push and
 uploads each as a zip (see [Downloads and releases](#downloads-and-releases)).
-There is no macOS installer. Neither the script nor the build has been run on
+The Intel job pours pinned Homebrew Intel GTK 4 bottles into
+`/usr/local/nw-gtk` because Homebrew no longer ships Intel bottles of gtk4;
+`macos-app.sh` then copies those libraries, GSettings schemas, icons and
+fontconfig config into the `.app`. The Intel zip therefore needs no Homebrew
+install, but it needs macOS 12 (Monterey) or newer (the bottles' minimum
+version). There is no macOS installer. The app has not been started by hand on
 a Mac yet. `install.sh` stops on macOS.
 
 **What is prepared**
@@ -278,12 +285,15 @@ a Mac yet. `install.sh` stops on macOS.
   devices on any system, including macOS.
 
 **GTK notes (macOS)**
-- GTK 4 is not bundled. Install it with Homebrew (`brew install gtk4
-  pkgconf`); Nullwave loads those libraries at run time, so keep the Homebrew
-  package installed.
-- Build with the Homebrew GTK 4 files:
+- GTK 4 is bundled in the Intel build (4.14.5, from pinned Homebrew Intel
+  bottles) and the app finds it inside `Contents/Frameworks`. The Apple
+  Silicon build is not bundled: install GTK 4 with Homebrew (`brew install gtk4
+  pkgconf`) and keep it installed; Nullwave loads those libraries at run time.
+- For a local Apple Silicon build, use the Homebrew GTK 4 files:
   `export PKG_CONFIG_PATH="$(brew --prefix)/lib/pkgconfig:${PKG_CONFIG_PATH:-}"`.
-  GTK 4.12 or newer is needed.
+  GTK 4.12 or newer is needed. For an Intel build against the isolated stack,
+  run `./macos-gtk4-intel.sh` first (it needs `sudo` to create
+  `/usr/local/nw-gtk`), then `./macos-app.sh`.
 - A build needs Xcode Command Line Tools (`xcode-select --install`, for `cc`
   and the macOS SDK) and Rust 1.94 or newer. The iOS SDK is not needed for a
   Mac build; this port is for macOS only.
@@ -315,20 +325,22 @@ target (`rustup target add ...`) and GTK 4 libraries for the same CPU.
 `./macos-app.sh --help` lists the details.
 
 The first start from Finder asks for Bluetooth permission; allow Nullwave in
-**System Settings → Privacy & Security → Bluetooth**. Keep the Homebrew
-`gtk4` package installed: the app loads GTK 4 and its libraries from Homebrew
-at run time.
+**System Settings → Privacy & Security → Bluetooth**. The Apple Silicon app
+loads GTK 4 from Homebrew, so keep the Homebrew `gtk4` package installed. The
+Intel app carries its GTK 4 inside `Contents/Frameworks` and needs no Homebrew
+install.
 
 **What still needs a real Mac (not done here)**
-1. **Run `./macos-app.sh` on a Mac** with Xcode Command Line Tools, Rust 1.94+
-   and Homebrew GTK 4: first on Apple Silicon (`aarch64-apple-darwin`), then
-   Intel (`x86_64-apple-darwin`), and fix any compile, link or script error.
-   The Linux machine used for the current code cannot build, link or run a
-   macOS app. Check the result with
+1. **Start the built app on a real Mac.** GitHub Actions now compiles, links
+   and packages `Nullwave.app` on macOS runners for Apple Silicon and Intel,
+   and the bundled Intel app loads its bundled GTK 4 and prints its version
+   there. Launch it from Finder on a physical Mac with Bluetooth, check
    `plutil -lint dist/Nullwave.app/Contents/Info.plist` and
-   `codesign --verify dist/Nullwave.app`.
-2. **Run `cargo test` on macOS** and fix any compile or test failure. The
-   Linux-only doctor and desktop-entry tests are skipped on macOS.
+   `codesign --verify dist/Nullwave.app`, and fix any runtime or window
+   problem found there.
+2. **Run `cargo test` on macOS** on Apple Silicon too and check for failures
+   there (the Intel job runs it in CI). The Linux-only doctor and desktop-entry
+   tests are skipped on macOS.
 3. **Check the bundle on a real Mac**: the wave `.icns` icon in Finder and the
    Dock, launch from Finder, the app menu and Dock name, the file picker, drag
    and drop, HiDPI screens, and the quit shortcut (`Ctrl+Q` today; Mac users
@@ -581,9 +593,10 @@ the sending device.
   [Development](#development)). It uses the standard GTK 4 libraries from
   your distribution (`gtk4` on Fedora); the radio code is Rust only.
 - **macOS (port in progress)**: built by GitHub Actions for Apple Silicon and
-  Intel, or by `./macos-app.sh` on a Mac; not run on a Mac yet. It needs GTK 4 from
-  Homebrew, Apple CoreBluetooth instead of BlueZ, and an `.app` bundle with
-  `NSBluetoothAlwaysUsageDescription`. See
+  Intel, or by `./macos-app.sh` on a Mac; not started by hand on a Mac yet. The
+  Apple Silicon build needs GTK 4 from Homebrew; the Intel build bundles GTK 4
+  and needs macOS 12 (Monterey) or newer. Both use Apple CoreBluetooth instead
+  of BlueZ and an `.app` bundle with `NSBluetoothAlwaysUsageDescription`. See
   [macOS port (in progress)](#macos-port-in-progress).
 - **Windows**: built by GitHub Actions for x86_64 (`x86_64-pc-windows-gnu`,
   MSYS2 UCRT64) and arm64 (`aarch64-pc-windows-gnullvm`, MSYS2 CLANGARM64);
@@ -606,7 +619,8 @@ the sending device.
 - **macOS and Windows builds are new and untested.** The workflow in
   `.github/workflows/build.yml` builds `Nullwave.app` for Apple Silicon and
   Intel on Mac runners and `nullwave.exe` for x86_64, x86 and arm64 on Windows runners, but none of these builds has been started on a real Mac or
-  Windows machine yet. The macOS app needs Homebrew GTK 4. On Windows, check the zip
+  Windows machine yet. The Apple Silicon app needs Homebrew GTK 4; the Intel
+  app bundles GTK 4 and needs macOS 12 (Monterey) or newer. On Windows, check the zip
   layout (DLLs, loaders, schemas) and the Bluetooth flow first. The in-app
   update works on Linux x86_64 only. See
   [Downloads and releases](#downloads-and-releases) and
@@ -632,7 +646,10 @@ the sending device.
 ```
 LICENSE                           full GPL-3.0 license text
 install.sh                        installer: prebuilt binary (1.4 MB) or --from-source; desktop entry; PATH; check; --uninstall
-macos-app.sh                      macOS build script: builds dist/Nullwave.app (binary, Info.plist, wave icon)
+macos-app.sh                      macOS build script: builds dist/Nullwave.app (binary, Info.plist, wave icon; bundles GTK 4 on Intel)
+macos-gtk4-intel.sh               installs GTK 4 for Intel builds into /usr/local/nw-gtk (creates the folder with sudo)
+macos-gtk4-intel.py               pours pinned Homebrew Intel GTK 4 bottles into /usr/local/nw-gtk
+macos-bundle-gtk.py               copies GTK 4 libraries and data into dist/Nullwave.app for the Intel build
 windows-app.sh                    Windows packaging script (MSYS2 UCRT64, MINGW32 or CLANGARM64): makes dist/nullwave-windows-<arch>
 linux-package.sh                  Linux packaging script: makes .deb, .rpm and .AppImage from a built binary
 flatpak/build-flatpak.sh          Flatpak bundle builder (stages the binary, icons and manifest)

@@ -211,13 +211,15 @@ def main():
 
     copy_resources(app, prefix)
 
-    # All load commands now point at Contents/Frameworks, so a successful
-    # --check proves dyld can load the bundled GTK 4 without the build prefix.
-    check = run([main_bin, "--check"])
-    if check.returncode != 0:
-        raise RuntimeError("bundled app failed --check:\n%s" % check.stdout)
+    # All load commands now point at Contents/Frameworks, so starting the
+    # bundled binary proves dyld can load the bundled GTK 4 without the build
+    # prefix.  Use --version: --check returns 1 on a headless runner because
+    # there is no desktop display.
+    check = run([main_bin, "--version"])
+    if check.returncode != 0 or "nullwave" not in check.stdout:
+        raise RuntimeError("bundled app failed --version:\n%s" % check.stdout)
 
-    say("Bundled GTK 4 into %s (bundled app --check passed)." % app)
+    say("Bundled GTK 4 into %s (bundled app --version passed)." % app)
     return 0
 
 

@@ -268,11 +268,11 @@ fn other_platform_report(out: &mut String, has_display: bool) -> i32 {
         );
         say!(
             out,
-            "  GTK:          comes from Homebrew (brew install gtk4); it is not bundled with Nullwave"
+            "  GTK:          Apple Silicon builds use Homebrew gtk4; the Intel build bundles GTK 4 in Nullwave.app"
         );
         say!(
             out,
-            "  Status:       the macOS build path is started, but it has not been built or tested on a Mac yet"
+            "  Status:       built by GitHub Actions on macOS runners; not yet started by hand on a Mac"
         );
     } else if cfg!(target_os = "windows") {
         say!(out, "Bluetooth (Windows / WinRT)");
