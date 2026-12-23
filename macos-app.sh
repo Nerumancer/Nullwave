@@ -5,8 +5,9 @@
 # dist/Nullwave.app with Info.plist and the wave icon, and signs the bundle
 # ad hoc for use on this Mac. See README ("macOS port (in progress)").
 #
-# Needs: Xcode Command Line Tools, Rust 1.94 or newer, Homebrew GTK 4 and
-# pkgconf. Use --help for the exact install lines.
+# Needs: Xcode Command Line Tools, Rust 1.94 or newer, pkgconf and GTK 4
+# (Homebrew, or the isolated /usr/local/nw-gtk stack on Intel). Use --help for
+# the exact install lines.
 
 set -eu
 
@@ -34,11 +35,15 @@ USAGE:
 NEEDS (on the Mac):
   Xcode Command Line Tools    xcode-select --install
   Rust 1.94 or newer          https://rustup.rs
-  Homebrew GTK 4 and pkgconf  brew install gtk4 pkgconf
+  pkgconf                     brew install pkgconf (or another pkg-config)
+  GTK 4                       brew install gtk4
+                              or, for Intel, ./macos-gtk4-intel.sh
 
-The app loads GTK 4 from Homebrew at run time, so keep the Homebrew gtk4
-package installed. The bundle is signed ad hoc, for use on this Mac only.
-It is not signed or notarized for other people. See README.
+The Apple Silicon app loads GTK 4 from Homebrew at run time, so keep the
+Homebrew gtk4 package installed. When built against the isolated Intel stack
+in /usr/local/nw-gtk, GTK 4 is bundled into the app instead. The bundle is
+signed ad hoc, for use on this Mac only. It is not signed or notarized for
+other people. See README.
 EOF
 }
 
@@ -91,15 +96,27 @@ command -v sips >/dev/null 2>&1 || die "sips (macOS) is needed to build the app 
 command -v iconutil >/dev/null 2>&1 || die "iconutil (macOS) is needed to build the app icon"
 command -v plutil >/dev/null 2>&1 || die "plutil (macOS) is needed to check Info.plist"
 
-command -v brew >/dev/null 2>&1 || die "Homebrew GTK 4 is needed. Install Homebrew from https://brew.sh, run: brew install gtk4 pkgconf, then run this script again."
-BREW_PREFIX=$(brew --prefix 2>/dev/null || true)
-[ -n "$BREW_PREFIX" ] || die "brew --prefix failed; check your Homebrew install"
-PATH="$BREW_PREFIX/bin:$PATH"
-export PATH
-PKG_CONFIG_PATH="${PKG_CONFIG_PATH:+$PKG_CONFIG_PATH:}$BREW_PREFIX/lib/pkgconfig"
-export PKG_CONFIG_PATH
-command -v pkg-config >/dev/null 2>&1 || die "pkg-config (from pkgconf) is needed. Run: brew install gtk4 pkgconf"
-pkg-config --exists gtk4 2>/dev/null || die "GTK 4 development files were not found. Run: brew install gtk4 pkgconf"
+# Homebrew supplies pkg-config and GTK 4 on Apple Silicon. On Intel the
+# isolated stack from ./macos-gtk4-intel.sh in /usr/local/nw-gtk works too.
+if command -v brew >/dev/null 2>&1; then
+    BREW_PREFIX=$(brew --prefix 2>/dev/null || true)
+    if [ -n "$BREW_PREFIX" ]; then
+        PATH="$BREW_PREFIX/bin:$PATH"
+        export PATH
+        PKG_CONFIG_PATH="${PKG_CONFIG_PATH:+$PKG_CONFIG_PATH:}$BREW_PREFIX/lib/pkgconfig"
+        export PKG_CONFIG_PATH
+    fi
+fi
+if [ -d /usr/local/nw-gtk/opt/gtk4 ]; then
+    for pc in /usr/local/nw-gtk/opt/*/lib/pkgconfig; do
+        if [ -d "$pc" ]; then
+            PKG_CONFIG_PATH="${PKG_CONFIG_PATH:+$PKG_CONFIG_PATH:}$pc"
+        fi
+    done
+    export PKG_CONFIG_PATH
+fi
+command -v pkg-config >/dev/null 2>&1 || die "pkg-config (from pkgconf) is needed. Install Homebrew from https://brew.sh and run: brew install pkgconf, or install pkgconf another way."
+pkg-config --exists gtk4 2>/dev/null || die "GTK 4 development files were not found. Run: brew install gtk4 pkgconf, or run ./macos-gtk4-intel.sh first."
 GTK_PREFIX=$(pkg-config --variable=prefix gtk4 2>/dev/null || true)
 GTK_VERSION=$(pkg-config --modversion gtk4 2>/dev/null || true)
 if ! awk -F. -v v="$GTK_VERSION" 'BEGIN { split(v, a, "."); exit !((a[1] + 0 > 4) || (a[1] + 0 == 4 && a[2] + 0 >= 12)) }'; then

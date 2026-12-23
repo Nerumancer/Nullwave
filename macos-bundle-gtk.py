@@ -169,7 +169,7 @@ def main():
     if len(sys.argv) != 2:
         say("usage: macos-bundle-gtk.py dist/Nullwave.app")
         return 1
-    for tool in ("/usr/bin/otool", "/usr/bin/install_name_tool", "/usr/bin/codesign"):
+    for tool in ("/usr/bin/otool", "/usr/bin/install_name_tool", "/usr/bin/codesign", "/usr/bin/plutil"):
         if not os.path.exists(tool):
             say("missing macOS tool: %s" % tool)
             return 1
@@ -210,6 +210,15 @@ def main():
                 raise RuntimeError("%s still depends on %s" % (check_path, dep))
 
     copy_resources(app, prefix)
+
+    # The bundled GTK 4 bottles need macOS 12 (Monterey) or newer; make
+    # Info.plist say so before macos-app.sh signs the bundle.
+    info_plist = os.path.join(app, "Contents", "Info.plist")
+    plutil = run([
+        "/usr/bin/plutil", "-replace", "LSMinimumSystemVersion", "-string", "12.0", info_plist
+    ])
+    if plutil.returncode != 0:
+        raise RuntimeError("plutil failed for %s:\n%s" % (info_plist, plutil.stdout))
 
     # All load commands now point at Contents/Frameworks, so starting the
     # bundled binary proves dyld can load the bundled GTK 4 without the build

@@ -16,7 +16,7 @@ Wayland and X11 both work. Linux packages (`.deb`, `.rpm`, AppImage, Flatpak),
 macOS builds for Apple Silicon and Intel, and Windows builds for x86_64 and
 arm64 are made by GitHub Actions. See
 [Downloads and releases](#downloads-and-releases). The macOS and Windows builds
-have not been run on a real Mac or Windows machine yet.
+have not been started by hand on a real Mac or Windows machine yet.
 
 ## What it is
 - **One small standalone Rust binary** (about 1.4 MB) with a native GTK 4
@@ -313,8 +313,9 @@ cd Nullwave
 open dist/Nullwave.app                  # or double-click it in Finder
 ```
 
-`./macos-app.sh` checks for Cargo, the Xcode Command Line Tools, Homebrew
-GTK 4 (4.12 or newer), `sips` and `iconutil`. It then builds with
+`./macos-app.sh` checks for Cargo, the Xcode Command Line Tools, `pkg-config`,
+GTK 4 (4.12 or newer; Homebrew or the isolated `/usr/local/nw-gtk` stack),
+`sips` and `iconutil`. It then builds with
 `cargo build --release --locked`, writes `dist/Nullwave.app` with
 `Contents/MacOS/Nullwave`, `Contents/Info.plist`, `Contents/PkgInfo` and
 `Contents/Resources/Nullwave.icns`, and adds an ad-hoc signature for this Mac.
