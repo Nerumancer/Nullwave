@@ -153,6 +153,20 @@ iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Nullwave.icns"
 [ -f "$APP/Contents/Resources/Nullwave.icns" ] || die "iconutil did not make Nullwave.icns"
 rm -rf "$WORK"
 
+# Bundle GTK 4 when it came from the isolated Intel stack in /usr/local/nw-gtk
+# (used by the GitHub Actions Intel build).
+BUNDLED_GTK=no
+if [ -d /usr/local/nw-gtk/opt/gtk4 ]; then
+    [ -f macos-bundle-gtk.py ] || die "missing macos-bundle-gtk.py"
+    command -v python3 >/dev/null 2>&1 || die "python3 is needed to bundle GTK 4"
+    say "Bundling GTK 4 libraries and data into $APP..."
+    if NW_GTK_PREFIX=/usr/local/nw-gtk python3 macos-bundle-gtk.py "$APP"; then
+        BUNDLED_GTK=yes
+    else
+        die "could not bundle GTK 4 into $APP"
+    fi
+fi
+
 # Ad-hoc signature for this Mac. Not for distribution.
 SIGNED=no
 if command -v codesign >/dev/null 2>&1; then
@@ -163,7 +177,11 @@ if command -v codesign >/dev/null 2>&1; then
 fi
 
 say ""
-say "Built $APP (Nullwave $VERSION, GTK $GTK_VERSION from $GTK_PREFIX)."
+if [ "$BUNDLED_GTK" = yes ]; then
+    say "Built $APP (Nullwave $VERSION, GTK $GTK_VERSION bundled)."
+else
+    say "Built $APP (Nullwave $VERSION, GTK $GTK_VERSION from $GTK_PREFIX)."
+fi
 say "Bundle size: $(du -sh "$APP" | awk '{print $1}')"
 if [ "$SIGNED" = yes ]; then
     say "Signed ad hoc for this Mac only (not for distribution)."

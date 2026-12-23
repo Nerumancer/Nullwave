@@ -80,8 +80,50 @@ struct Widgets {
     entry: gtk::Entry,
 }
 
+/// Point GTK, GSettings and fontconfig at the copies inside Nullwave.app when
+/// the app was built with its GTK 4 libraries bundled (the Intel build).
+#[cfg(target_os = "macos")]
+fn setup_bundle_environment() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(contents) = exe.parent().and_then(|path| path.parent()) else {
+        return;
+    };
+    let resources = contents.join("Resources");
+    let schemas = resources.join("share/glib-2.0/schemas");
+    if schemas.join("gschemas.compiled").is_file() {
+        // SAFETY: this runs at the start of gui::run, before GTK starts any
+        // threads, and it only sets variables that are not already set.
+        unsafe {
+            if std::env::var_os("GSETTINGS_SCHEMA_DIR").is_none() {
+                std::env::set_var("GSETTINGS_SCHEMA_DIR", &schemas);
+            }
+            if std::env::var_os("XDG_DATA_DIRS").is_none() {
+                std::env::set_var("XDG_DATA_DIRS", resources.join("share"));
+            }
+        }
+    }
+    let fonts_conf = resources.join("etc/fonts/fonts.conf");
+    if fonts_conf.is_file() {
+        // SAFETY: same as above.
+        unsafe {
+            if std::env::var_os("FONTCONFIG_FILE").is_none() {
+                std::env::set_var("FONTCONFIG_FILE", &fonts_conf);
+            }
+            if std::env::var_os("FONTCONFIG_PATH").is_none() {
+                if let Some(fonts_dir) = fonts_conf.parent() {
+                    std::env::set_var("FONTCONFIG_PATH", fonts_dir);
+                }
+            }
+        }
+    }
+}
+
 /// Open the Nullwave window. Returns the process exit code.
 pub fn run() -> i32 {
+    #[cfg(target_os = "macos")]
+    setup_bundle_environment();
     if let Err(error) = gtk::init() {
         eprintln!("nullwave: cannot open a desktop window: {error}");
         eprintln!(
