@@ -229,13 +229,18 @@ def patch_macho(path):
     for old, new in rpath_changes:
         command += ["-rpath", old, new]
     command.append(path)
-    out = run(command)
-    if out.returncode != 0:
-        raise RuntimeError("install_name_tool failed for %s:\n%s" % (path, out.stdout))
-
-    out = run(["/usr/bin/codesign", "--force", "--sign", "-", path])
-    if out.returncode != 0:
-        raise RuntimeError("codesign failed for %s:\n%s" % (path, out.stdout))
+    # Bottle files are often read-only (mode 444); tools need owner write.
+    mode = os.stat(path).st_mode
+    os.chmod(path, mode | 0o200)
+    try:
+        out = run(command)
+        if out.returncode != 0:
+            raise RuntimeError("install_name_tool failed for %s:\n%s" % (path, out.stdout))
+        out = run(["/usr/bin/codesign", "--force", "--sign", "-", path])
+        if out.returncode != 0:
+            raise RuntimeError("codesign failed for %s:\n%s" % (path, out.stdout))
+    finally:
+        os.chmod(path, mode)
     return True
 
 
@@ -266,6 +271,7 @@ def relocate_tree():
                 updated = updated.replace(old, new)
             if updated != data:
                 mode = os.stat(path).st_mode
+                os.chmod(path, mode | 0o200)
                 with open(path, "wb") as handle:
                     handle.write(updated)
                 os.chmod(path, mode)
