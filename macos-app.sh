@@ -96,10 +96,11 @@ BREW_PREFIX=$(brew --prefix 2>/dev/null || true)
 [ -n "$BREW_PREFIX" ] || die "brew --prefix failed; check your Homebrew install"
 PATH="$BREW_PREFIX/bin:$PATH"
 export PATH
-PKG_CONFIG_PATH="$BREW_PREFIX/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+PKG_CONFIG_PATH="${PKG_CONFIG_PATH:+$PKG_CONFIG_PATH:}$BREW_PREFIX/lib/pkgconfig"
 export PKG_CONFIG_PATH
 command -v pkg-config >/dev/null 2>&1 || die "pkg-config (from pkgconf) is needed. Run: brew install gtk4 pkgconf"
 pkg-config --exists gtk4 2>/dev/null || die "GTK 4 development files were not found. Run: brew install gtk4 pkgconf"
+GTK_PREFIX=$(pkg-config --variable=prefix gtk4 2>/dev/null || true)
 GTK_VERSION=$(pkg-config --modversion gtk4 2>/dev/null || true)
 if ! awk -F. -v v="$GTK_VERSION" 'BEGIN { split(v, a, "."); exit !((a[1] + 0 > 4) || (a[1] + 0 == 4 && a[2] + 0 >= 12)) }'; then
     die "GTK 4.12 or newer is needed (Homebrew has $GTK_VERSION). Run: brew upgrade gtk4"
@@ -162,7 +163,7 @@ if command -v codesign >/dev/null 2>&1; then
 fi
 
 say ""
-say "Built $APP (Nullwave $VERSION, GTK $GTK_VERSION from $BREW_PREFIX)."
+say "Built $APP (Nullwave $VERSION, GTK $GTK_VERSION from $GTK_PREFIX)."
 say "Bundle size: $(du -sh "$APP" | awk '{print $1}')"
 if [ "$SIGNED" = yes ]; then
     say "Signed ad hoc for this Mac only (not for distribution)."
