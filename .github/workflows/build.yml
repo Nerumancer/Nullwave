@@ -141,11 +141,23 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - name: Install GTK 4
-        run: brew install gtk4 pkgconf
-      - name: Test
         run: |
-          export PKG_CONFIG_PATH="$(brew --prefix)/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
-          cargo test --locked
+          if [ "${{ matrix.arch }}" = "x86_64" ]; then
+            ./macos-gtk4-intel.sh
+          else
+            brew install gtk4 pkgconf
+          fi
+      - name: Add the Homebrew libraries to PKG_CONFIG_PATH
+        run: |
+          PATHS="$(brew --prefix)/lib/pkgconfig"
+          for pc in "$(brew --prefix)"/opt/*/lib/pkgconfig; do
+            if [ -d "$pc" ]; then
+              PATHS="$PATHS:$pc"
+            fi
+          done
+          echo "PKG_CONFIG_PATH=$PATHS${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
+      - name: Test
+        run: cargo test --locked
       - name: Build Nullwave.app
         run: ./macos-app.sh --target ${{ matrix.target }}
       - name: Zip the app
